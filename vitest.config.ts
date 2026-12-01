@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 export default defineConfig({
   test: {
     environment: 'node',
+    globalSetup: ['./tests/sourceWorkerSetup.ts'],
     include: ['tests/**/*.test.ts'],
     pool: 'forks',
     /**
@@ -26,6 +27,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
+      '#miyin-source-worker-url': fileURLToPath(new URL('./tests/fixtures/sourceWorkerUrl.ts', import.meta.url)),
       '#server': fileURLToPath(new URL('./server', import.meta.url)),
       '#shared': fileURLToPath(new URL('./shared', import.meta.url)),
     },

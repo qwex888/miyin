@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { writeFileSync, mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -7,6 +7,7 @@ import { probeLocalScript } from '../server/services/sourceProbe'
 
 describe('sourceProbe integration', () => {
   beforeEach(() => resetSourceRuntimeState())
+  afterEach(() => resetSourceRuntimeState())
 
   it('marks ok when probe getMusicUrl succeeds', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'miyin-probe-'))

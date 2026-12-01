@@ -75,7 +75,7 @@ describe('listMusicUrlCandidates（真实取链层）', () => {
   let requestCount: { total: number } = { total: 0 }
 
   beforeEach(async () => {
-    resetSourceRuntimeState()
+    await resetSourceRuntimeState()
     closeDb()
     prevDataDir = process.env.DATA_DIR
     process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'miyin-cand-'))

@@ -5,6 +5,8 @@ import { getSourceCachePath } from '../utils/paths'
 import { assertSafeSourceId } from '../utils/sourceId'
 import { allocateUniqueName, cleanSourceName, parseSourceText } from './sourceImport'
 import { probeLocalScript } from './sourceProbe'
+import { invalidateSourceRuntime } from './sourceRuntime'
+import { isSourceControlError, type RuntimeOptions } from './sourceRuntimeProtocol'
 import type { SourceBatchHandlers, SourceProgressReporter } from '#shared/sourceBatchProgress'
 import {
   isDirectSourceScriptUrl,
@@ -89,21 +91,24 @@ function existingNameSet(): Set<string> {
   return new Set(rows.map((r) => r.name))
 }
 
-export async function fetchSourceScript(url: string): Promise<string> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 20000)
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: { 'User-Agent': 'miyin/0.1' },
-    })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const text = await res.text()
-    if (!text || text.length < 20) throw new Error('脚本内容过短')
-    return text
-  } finally {
-    clearTimeout(timer)
-  }
+/** 文件准备、网络拉取和探针共用期限，提交前再次核验取消。 */
+function sourceOperation(options: RuntimeOptions = {}) {
+  const budget = Math.max(1, Math.ceil(options.timeoutMs ?? SOURCE_ITEM_TIMEOUT_MS))
+  const deadline = performance.now() + budget
+  const signal = AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(budget)])
+  return { signal, remainingMs: () => Math.max(1, deadline - performance.now()), assertActive: () => signal.throwIfAborted() }
+}
+
+export async function fetchSourceScript(url: string, options: RuntimeOptions = {}): Promise<string> {
+  const runtime = sourceOperation({ ...options, timeoutMs: Math.min(20000, options.timeoutMs ?? 20000) })
+  const res = await fetch(url, {
+    signal: runtime.signal,
+    headers: { 'User-Agent': 'miyin/0.1' },
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const text = await res.text()
+  if (!text || text.length < 20) throw new Error('脚本内容过短')
+  return text
 }
 
 async function persistSource(input: {
@@ -114,7 +119,8 @@ async function persistSource(input: {
   onPhase?: (status: 'loading' | 'configuring' | 'checking') => void | Promise<void>
   onLog?: SourceBatchHandlers['onLog']
   logIndex?: number
-}): Promise<SourceRow> {
+} & RuntimeOptions): Promise<SourceRow> {
+  const runtime = sourceOperation(input)
   const id = idFromUrl(input.url)
   const existing = getSource(id)
   if (existing && !input.allowUpdate) {
@@ -122,17 +128,21 @@ async function persistSource(input: {
   }
 
   await input.onPhase?.('loading')
-  const script = await fetchSourceScript(input.mirrorUrl || input.url)
+  const script = await fetchSourceScript(input.mirrorUrl || input.url, { signal: runtime.signal, timeoutMs: runtime.remainingMs() })
   await input.onPhase?.('configuring')
+  runtime.assertActive()
   const localPath = getSourceCachePath(id)
   writeFileSync(localPath, script, 'utf8')
 
   await input.onPhase?.('checking')
   const probed = await probeLocalScript(localPath, {
+    signal: runtime.signal,
+    timeoutMs: runtime.remainingMs(),
     onLog: input.onLog,
     name: input.name,
     index: input.logIndex,
   })
+  runtime.assertActive()
   const platforms = probed.platforms
   const status = probed.status
   const lastError = probed.lastError
@@ -212,7 +222,7 @@ export async function upsertSourceFromRemote(input: {
   mirrorUrl?: string
   onLog?: SourceBatchHandlers['onLog']
   logIndex?: number
-}) {
+} & RuntimeOptions) {
   return await persistSource({
     name: input.name,
     url: input.url,
@@ -220,6 +230,8 @@ export async function upsertSourceFromRemote(input: {
     allowUpdate: true,
     onLog: input.onLog,
     logIndex: input.logIndex,
+    signal: input.signal,
+    timeoutMs: input.timeoutMs,
   })
 }
 
@@ -302,6 +314,7 @@ export async function importSourcesText(
     const finalName = allocateUniqueName(item.name, takenNames)
     if (finalName !== item.name) renamed += 1
 
+    const runtime = sourceOperation({ signal: opts?.signal, timeoutMs: Math.min(SOURCE_ITEM_TIMEOUT_MS, deadline.remainingMs()) })
     try {
       await withTimeout(
         (async () => {
@@ -315,6 +328,8 @@ export async function importSourcesText(
             name: finalName,
             url: item.url,
             allowUpdate: false,
+            signal: runtime.signal,
+            timeoutMs: runtime.remainingMs(),
             onLog: opts?.onLog,
             logIndex: index,
             onPhase: async (status) => {
@@ -448,7 +463,8 @@ export async function addSourceFromScript(input: {
   onPhase?: (status: 'loading' | 'configuring' | 'checking') => void | Promise<void>
   onLog?: SourceBatchHandlers['onLog']
   logIndex?: number
-}) {
+} & RuntimeOptions) {
+  const runtime = sourceOperation(input)
   let name = cleanSourceName(input.name)
   const script = String(input.script || '')
   if (!name || name === 'unnamed') {
@@ -490,14 +506,18 @@ export async function addSourceFromScript(input: {
   }
 
   await input.onPhase?.('configuring')
+  runtime.assertActive()
   const localPath = getSourceCachePath(id)
   writeFileSync(localPath, script, 'utf8')
   await input.onPhase?.('checking')
   const probed = await probeLocalScript(localPath, {
+    signal: runtime.signal,
+    timeoutMs: runtime.remainingMs(),
     onLog: input.onLog,
     name,
     index: input.logIndex,
   })
+  runtime.assertActive()
   const ts = nowIso()
   const enabled = input.enabled === false ? 0 : 1
 
@@ -531,8 +551,9 @@ export async function saveSourceScript(
     name?: string
     onPhase?: (status: 'loading' | 'configuring' | 'checking') => void | Promise<void>
     onLog?: SourceBatchHandlers['onLog']
-  },
+  } & RuntimeOptions,
 ): Promise<SourceRow> {
+  const runtime = sourceOperation(input)
   const row = getSource(id)
   if (!row) throw createError({ statusCode: 404, statusMessage: '音源不存在' })
   const script = String(input.script || '')
@@ -554,13 +575,17 @@ export async function saveSourceScript(
   }
 
   await input.onPhase?.('configuring')
+  runtime.assertActive()
   const localPath = row.local_path || getSourceCachePath(id)
   writeFileSync(localPath, script, 'utf8')
   await input.onPhase?.('checking')
   const probed = await probeLocalScript(localPath, {
+    signal: runtime.signal,
+    timeoutMs: runtime.remainingMs(),
     onLog: input.onLog,
     name,
   })
+  runtime.assertActive()
   const ts = nowIso()
   getDb()
     .prepare(
@@ -715,6 +740,7 @@ export async function applySourcesFromFiles(
   overwritten: number
   skipped: number
   failed: number
+  timedOut: boolean
   cancelled?: boolean
   results: Array<Record<string, any>>
 }> {
@@ -761,6 +787,7 @@ export async function applySourcesFromFiles(
       break
     }
 
+    const runtime = sourceOperation({ signal: opts?.signal, timeoutMs: Math.min(SOURCE_ITEM_TIMEOUT_MS, deadline.remainingMs()) })
     try {
       if (item.conflict) {
         if (onConflict === 'skip') {
@@ -788,6 +815,8 @@ export async function applySourcesFromFiles(
               : findSourceByName(item.name)
             if (!existing) {
               const row = await addSourceFromScript({
+                signal: runtime.signal,
+                timeoutMs: runtime.remainingMs(),
                 name: item.name,
                 script: item.script,
                 onLog: opts?.onLog,
@@ -812,6 +841,8 @@ export async function applySourcesFromFiles(
               return
             }
             await saveSourceScript(existing.id, {
+              signal: runtime.signal,
+              timeoutMs: runtime.remainingMs(),
               script: item.script,
               name: item.name,
               onLog: opts?.onLog,
@@ -843,6 +874,8 @@ export async function applySourcesFromFiles(
       await withTimeout(
         (async () => {
           const row = await addSourceFromScript({
+            signal: runtime.signal,
+            timeoutMs: runtime.remainingMs(),
             name: item.name,
             script: item.script,
             onLog: opts?.onLog,
@@ -893,6 +926,7 @@ export async function applySourcesFromFiles(
 export function deleteSource(id: string) {
   const row = getSource(id)
   if (!row) throw createError({ statusCode: 404, statusMessage: '音源不存在' })
+  if (row.local_path) invalidateSourceRuntime(row.local_path)
   if (row.local_path && existsSync(row.local_path)) {
     try {
       unlinkSync(row.local_path)
@@ -948,6 +982,7 @@ export async function checkSources(
       break
     }
 
+    const runtime = sourceOperation({ signal: opts?.signal, timeoutMs: Math.min(SOURCE_ITEM_TIMEOUT_MS, deadline.remainingMs()) })
     try {
       await withTimeout(
         (async () => {
@@ -960,6 +995,8 @@ export async function checkSources(
               status: 'loading',
             })
             await upsertSourceFromRemote({
+              signal: runtime.signal,
+              timeoutMs: runtime.remainingMs(),
               name: row.name,
               url: row.url,
               mirrorUrl: row.mirror_url || undefined,
@@ -980,10 +1017,13 @@ export async function checkSources(
               status: 'checking',
             })
             const probed = await probeLocalScript(row.local_path, {
+              signal: runtime.signal,
+              timeoutMs: runtime.remainingMs(),
               onLog: opts?.onLog,
               name: row.name,
               index,
             })
+            runtime.assertActive()
             getDb()
               .prepare(
                 `UPDATE sources SET status=?, platforms=?, last_checked_at=?, last_error=?, update_info_json=?, updated_at=? WHERE id=?`,
@@ -1021,6 +1061,11 @@ export async function checkSources(
       }
       const ts = nowIso()
       const message = err?.message || String(err)
+      if (isSourceControlError(err)) {
+        await reportProgress(opts?.onProgress, { index, total, name: row.name, status: 'failed', error: message })
+        out.push({ id: row.id, status: 'busy', error: message })
+        continue
+      }
       getDb()
         .prepare(`UPDATE sources SET status=?, last_checked_at=?, last_error=?, updated_at=? WHERE id=?`)
         .run('dead', ts, message, ts, row.id)

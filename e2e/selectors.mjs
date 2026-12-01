@@ -53,6 +53,13 @@ export const sel = {
   // ---- 音源页 ----
   sourceTable: 'table tbody tr',
   sourceMore: '.ops-more-btn',
+  sourceNameIn: 'strong',
+  sourceErrorIn: '.err',
+  sourceStatusIn: '.badge',
+  sourceBatchConfirm: '.page-loading-confirm',
+  sourceBatchOverlay: '.page-loading',
+  /** 桌面顶部与移动底部导航只取当前可见入口。 */
+  visibleNavLinks: 'nav a:visible',
 
   // ---- 设置页 ----
   settingsTabs: '[aria-label="设置分类"] .tab',

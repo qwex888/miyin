@@ -15,6 +15,7 @@ import {
 
 describe('source sandbox', () => {
   beforeEach(() => resetSourceRuntimeState())
+  afterEach(() => resetSourceRuntimeState())
 
   it('kills sync infinite loop via vm timeout', () => {
     expect(() => runSandboxedSync('while(true){}', 50)).toThrow()

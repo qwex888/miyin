@@ -1,4 +1,12 @@
-export default defineEventHandler(() => {
+import { createHmac } from 'node:crypto'
+
+export default defineEventHandler((event) => {
+  // 只对 supervisor 的随机挑战生成证明，不向健康接口暴露实例标记。
+  const challenge = getHeader(event, 'x-miyin-ready-challenge')
+  const instanceId = process.env.MIYIN_INSTANCE_ID
+  if (instanceId && challenge && /^[a-f0-9]{32}$/.test(challenge)) {
+    setResponseHeader(event, 'x-miyin-ready-proof', createHmac('sha256', instanceId).update(challenge).digest('hex'))
+  }
   const mem = process.memoryUsage()
   return {
     ok: true,

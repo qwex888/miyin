@@ -6,7 +6,8 @@ import {
   type LxSourceHandle,
 } from './sourceRuntime'
 import { withTimeout } from '../utils/sourceBatchTimeout'
-import { type SourceLogReporter } from '#shared/sourceBatchProgress'
+import { SOURCE_ITEM_TIMEOUT_MS, type SourceLogReporter } from '#shared/sourceBatchProgress'
+import { isSourceControlError, type RuntimeOptions } from './sourceRuntimeProtocol'
 import {
   mergeSourceUpdateInfo,
   parseSourceUpdateHint,
@@ -56,7 +57,7 @@ export type ProbeTarget = {
   musicInfo: Record<string, any>
 }
 
-export type ProbeLocalScriptOpts = {
+export type ProbeLocalScriptOpts = RuntimeOptions & {
   onLog?: SourceLogReporter
   name?: string
   index?: number
@@ -73,6 +74,8 @@ export function classifySourceError(
   const lower = msg.toLowerCase()
   const alerts = hints?.updateAlerts?.filter(Boolean) || []
   const versionAlert = alerts.find((a) => /版本|更新|upgrade|download|下载最新|请.*更新/i.test(a))
+
+  if (/同步执行超时|运行时停滞|临时隔离|同音源运行时已重置/.test(msg)) return msg
 
   if (/service suspended|has been suspended/i.test(msg)) {
     return 'API 服务已停服（Service Suspended）'
@@ -167,6 +170,7 @@ function formatCheckUpdateFailure(raw: string, updateAlerts?: string[]): string 
 export async function probeLoadedHandle(
   handle: LxSourceHandle,
   netErrs: Error[],
+  options: RuntimeOptions = {},
 ): Promise<Omit<SourceProbeResult, 'logs'>> {
   const platforms = handle.platforms
   const updateAlerts = handle.updateAlerts
@@ -184,16 +188,20 @@ export async function probeLoadedHandle(
     return { platforms, status: 'ok', lastError: null }
   }
 
+  const deadline = performance.now() + (options.timeoutMs ?? SOURCE_ITEM_TIMEOUT_MS)
   const attemptErrors: string[] = []
   for (const target of targets) {
     try {
+      const budget = Math.max(1, Math.min(PROBE_TIMEOUT_MS, deadline - performance.now()))
       await withTimeout(
-        handle.getMusicUrl(target.platform, target.musicInfo, target.quality),
-        PROBE_TIMEOUT_MS,
+        handle.getMusicUrl(target.platform, target.musicInfo, target.quality, { timeoutMs: budget, signal: options.signal }),
+        budget,
         '取链探针',
+        options.signal,
       )
       return { platforms, status: 'ok', lastError: null }
     } catch (err: any) {
+      if (isSourceControlError(err) || options.signal?.aborted) throw err
       attemptErrors.push(formatProbeFailure(target, err?.message || String(err), updateAlerts))
     }
   }
@@ -215,10 +223,12 @@ export async function probeLocalScript(
   localPath: string,
   opts?: ProbeLocalScriptOpts,
 ): Promise<SourceProbeResult> {
+  const deadline = performance.now() + (opts?.timeoutMs ?? SOURCE_ITEM_TIMEOUT_MS)
+  const remaining = () => Math.max(1, deadline - performance.now())
   const collected: string[] = []
   const sink = (entry: { level: string; message: string }) => {
     const line = `[${entry.level}] ${entry.message}`
-    collected.push(line)
+    if (collected.length < 500) collected.push(line)
     void opts?.onLog?.({
       level: entry.level as 'log' | 'info' | 'warn' | 'error',
       message: entry.message,
@@ -231,9 +241,9 @@ export async function probeLocalScript(
     const guard = acquireSourceRejectionGuard()
     let handle: LxSourceHandle | null = null
     try {
-      handle = await loadLxSource(localPath, { bypassCache: true })
-      const netErrs = await settleSourceNetworkErrors(guard)
-      const probed = await probeLoadedHandle(handle, netErrs)
+      handle = await loadLxSource(localPath, { bypassCache: true, timeoutMs: remaining(), signal: opts?.signal })
+      const netErrs = await settleSourceNetworkErrors(guard, Math.min(remaining(), Number(process.env.MIYIN_SOURCE_UPDATE_GRACE_MS || 2500)), opts?.signal)
+      const probed = await probeLoadedHandle(handle, netErrs, { timeoutMs: remaining(), signal: opts?.signal })
       const updateInfo =
         handle.updateInfo ||
         mergeSourceUpdateInfo(...collected.map((line) => parseSourceUpdateHint(line)))
@@ -245,6 +255,7 @@ export async function probeLocalScript(
         updateInfo,
       }
     } catch (err: any) {
+      if (isSourceControlError(err) || opts?.signal?.aborted) throw err
       const summary = classifySourceError(err?.message || String(err), {
         updateAlerts: handle?.updateAlerts,
       })

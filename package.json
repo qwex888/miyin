@@ -33,6 +33,7 @@
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
+    "esbuild": "0.28.1",
     "vitest": "^4.1.11"
   },
   "packageManager": "pnpm@10.28.0",

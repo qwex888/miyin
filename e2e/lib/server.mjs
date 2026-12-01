@@ -92,6 +92,7 @@ function resetAuthOverride(dbPath) {
 
 /**
  * 准备隔离数据目录。
+ * seedFrom=null 时使用全新空库，不带入真实音源的绝对 local_path。
  * @returns {{dataDir:string, downloadDir:string, seeded:boolean, root:string}}
  */
 export function prepareDataDir({ root, seedFrom = path.join(REPO_ROOT, 'data'), resetAuth = false }) {
@@ -101,15 +102,15 @@ export function prepareDataDir({ root, seedFrom = path.join(REPO_ROOT, 'data'), 
   fs.mkdirSync(downloadDir, { recursive: true })
 
   const dstDb = path.join(dataDir, 'miyin.sqlite')
-  const seeded = snapshotDb(path.join(seedFrom, 'miyin.sqlite'), dstDb)
+  const seeded = seedFrom ? snapshotDb(path.join(seedFrom, 'miyin.sqlite'), dstDb) : false
   if (seeded) {
     retargetDownloadDir(dstDb, downloadDir)
     if (resetAuth) resetAuthOverride(dstDb)
   }
 
   // 音源脚本目录（自定义源）一并带过来，否则音源页可能是空的
-  const srcSources = path.join(seedFrom, 'sources')
-  if (fs.existsSync(srcSources)) {
+  const srcSources = seedFrom ? path.join(seedFrom, 'sources') : ''
+  if (srcSources && fs.existsSync(srcSources)) {
     fs.cpSync(srcSources, path.join(dataDir, 'sources'), { recursive: true })
   }
   return { dataDir, downloadDir, seeded, root }
@@ -121,15 +122,16 @@ export function hasBuiltOutput() {
 
 /**
  * 启动一个服务实例。
- * @param {{port:number, root:string, authToken?:string, logFile?:string, disableWorker?:boolean}} o
+ * @param {{port:number, root:string, authToken?:string, logFile?:string, disableWorker?:boolean, seedFrom?:string|null, env?:Record<string,string>}} o
  */
-export async function startServer({ port, root, authToken = '', logFile = '', disableWorker = false }) {
-  const { dataDir, downloadDir, seeded } = prepareDataDir({ root, resetAuth: Boolean(authToken) })
+export async function startServer({ port, root, authToken = '', logFile = '', disableWorker = false, seedFrom, env = {} }) {
+  const { dataDir, downloadDir, seeded } = prepareDataDir({ root, seedFrom, resetAuth: Boolean(authToken) })
   const out = logFile ? fs.openSync(logFile, 'a') : 'ignore'
   const child = spawn(process.execPath, [path.join(REPO_ROOT, '.output/server/index.mjs')], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
+      ...env,
       HOST: '127.0.0.1',
       PORT: String(port),
       DATA_DIR: dataDir,

@@ -30,8 +30,8 @@ describe('source bundle export/import', () => {
   let dataDir: string
   let prevDataDir: string | undefined
 
-  beforeEach(() => {
-    resetSourceRuntimeState()
+  beforeEach(async () => {
+    await resetSourceRuntimeState()
     closeDb()
     prevDataDir = process.env.DATA_DIR
     dataDir = mkdtempSync(join(tmpdir(), 'miyin-bundle-'))

@@ -37,26 +37,25 @@ log_msg() {
   echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
 }
 
-check_process() {
-  local pid="$1"
-  kill -0 "$pid" 2>/dev/null
+# 身份文件由 supervisor 原子写入；首行继续兼容旧版 PID 读取器。
+# Node 入口负责按固定字段解析并核验 /proc，绝不 source/eval 状态文件。
+control_app() {
+  SOCKET_PATH="$SOCKET_PATH" TRIM_PKGVAR="$TRIM_PKGVAR" node "$APP_DIR/start.mjs" "$1" >> "$LOG_FILE" 2>&1
 }
 
 status_app() {
-  if [ -f "$PID_FILE" ]; then
-    local pid
-    pid="$(head -n 1 "$PID_FILE" | tr -d '[:space:]')"
-    if [ -n "$pid" ] && check_process "$pid"; then
-      return 0
-    fi
-    rm -f "$PID_FILE"
-  fi
-  return 1
+  control_app --status
 }
 
 start_app() {
   if status_app; then
     return 0
+  fi
+
+  # supervisor 提前退出时，先回收能够核验归属的上一实例；未知状态拒绝覆盖。
+  if [ -f "$PID_FILE" ] && ! control_app --stop; then
+    log_msg "上一实例归属无法核验，拒绝启动"
+    return 1
   fi
 
   if [ -z "$SESSION_SECRET" ]; then
@@ -100,38 +99,25 @@ start_app() {
   NODE_ENV=production \
   node start.mjs >> "$LOG_FILE" 2>&1 &
 
-  echo "$!" > "$PID_FILE"
+  local pid="$!" count=0
+  # 不自行覆盖 app.pid，避免抢在 supervisor 写入完整身份之前暴露半成品状态。
+  while [ "$count" -lt 300 ]; do
+    if status_app; then
+      return 0
+    fi
+    kill -0 "$pid" 2>/dev/null || return 1
+    sleep 0.1
+    count=$((count + 1))
+  done
+  log_msg "等待服务就绪超时，正在回收本实例"
+  control_app --stop
+  return 1
 }
 
 stop_app() {
-  log_msg "Stopping Miyin..."
-
-  if [ ! -f "$PID_FILE" ]; then
-    rm -f "$SOCKET_PATH"
-    return 0
-  fi
-
-  local pid
-  pid="$(head -n 1 "$PID_FILE" | tr -d '[:space:]')"
-
-  if [ -z "$pid" ] || ! check_process "$pid"; then
-    rm -f "$PID_FILE" "$SOCKET_PATH"
-    return 0
-  fi
-
-  kill -TERM "$pid" 2>> "$LOG_FILE" || true
-
-  local count=0
-  while check_process "$pid" && [ "$count" -lt 15 ]; do
-    sleep 1
-    count=$((count + 1))
-  done
-
-  if check_process "$pid"; then
-    kill -KILL "$pid" 2>> "$LOG_FILE" || true
-  fi
-
-  rm -f "$PID_FILE" "$SOCKET_PATH"
+  log_msg "正在停止 Miyin..."
+  # 五秒宽限、两秒回收及外层核验均在入口中完成，总预算小于十五秒。
+  control_app --stop
 }
 
 case "$1" in

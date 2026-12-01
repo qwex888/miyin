@@ -101,7 +101,7 @@ describe.skipIf(!process.env.RUN_BENCHMARKS)('PR1 Performance & Memory Leak Veri
     console.log(`[阶段 2: 任务队列] 500 个任务批量入队耗时: ${t3 - t2}ms | HeapUsed: ${memAfterQueue.heapUsed} MB`)
 
     // 3. 终态垃圾回收验证
-    resetSourceRuntimeState()
+    await resetSourceRuntimeState()
     closeDb()
     forceGc()
     const { promise, resolve } = Promise.withResolvers<void>()

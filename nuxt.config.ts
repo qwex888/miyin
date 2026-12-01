@@ -1,5 +1,7 @@
 // https://nuxt.com/docs/api/configuration/nuxt-config
 import pkg from './package.json' with { type: 'json' }
+import { fileURLToPath } from 'node:url'
+import { sourceWorkerPlugin } from './build/sourceWorkerPlugin'
 
 const appBaseURL = process.env.NUXT_APP_BASE_URL || process.env.GATEWAY_PREFIX || '/'
 const normalizedBase = appBaseURL.endsWith('/') ? appBaseURL : `${appBaseURL}/`
@@ -45,6 +47,7 @@ export default defineNuxtConfig({
   },
   nitro: {
     preset: 'node-server',
+    rollupConfig: { plugins: [sourceWorkerPlugin(fileURLToPath(new URL('./server/services/sourceRuntimeWorker.ts', import.meta.url)))] },
     esbuild: {
       options: {
         target: 'node20',

@@ -24,6 +24,7 @@ pnpm test:e2e       # PC + 移动端全量 + 鉴权（约 5~6 分钟）
 
 pnpm test:e2e:list              # 列出所有模块
 pnpm test:e2e --only=smoke      # 只跑骨架（最快，约 15s，适合提交前自查）
+MIYIN_DISABLE_WORKER=1 pnpm test:e2e --only=source-isolation # PC + 移动端音源死循环隔离
 pnpm test:e2e --profile=mobile  # 只跑移动端
 pnpm test:e2e --headed          # 有头模式，肉眼看着它点
 ```
@@ -58,6 +59,7 @@ e2e/
 │   ├── 40-queue.mjs        # 下载队列页
 │   ├── 50-playlist.mjs     # 歌单页
 │   ├── 60-sources.mjs      # 音源管理
+│   ├── 65-source-isolation.mjs # 合成死循环音源隔离（独立空库）
 │   ├── 80-download.mjs     # 下载闭环（真实落盘 + ffprobe）
 │   ├── 85-settings.mjs     # 设置读写
 │   ├── 90-hydration.mjs    # SSR 水合一致性
@@ -80,6 +82,7 @@ e2e/
 | 下载队列 | `queue` | 三分组、音质筛选、批量操作栏、清理重复弹窗、记录跨分类检索、刷新 | 快照数据 |
 | 歌单页 | `playlist` | 工具栏齐全、链接输入驱动按钮解禁 | 无 |
 | 音源管理 | `sources` | 列表、新增抽屉、编辑预填（PC 直点 / 移动端 `···` 菜单）、启停写库还原 | 快照音源 |
+| 音源故障隔离 | `source-isolation` | 真实 UI 目录上传同步 / await 后死循环源，错误可见、正常源继续导入、健康响应与导航 | 独立空库，无外网 |
 | 下载闭环 | `download` | 到终态、文件存在、体积合理、ffprobe 可解码（时长/码率/声道） | 上游 + 网络 + ffprobe |
 | 设置读写 | `settings` | 分类遍历、并发数保存生效并还原 | 无 |
 | 水合一致性 | `hydration` | 5 页 × 2 轮零水合告警、设置页首屏文案不闪动 | 无 |
@@ -126,6 +129,14 @@ e2e/
 
 快照**带真实存量数据**，所以「已在库 / 重复裁决 / 记录检索」这类用例能生效；
 若你的库是空的，这些用例会自动 SKIP 而不是失败。
+
+`source-isolation` 每端另起一个全新空库实例（`seedFrom: null`），关闭下载 worker；通过真实
+「更多 → 批量导入目录（JS）」上传三个合成脚本，不读取、检测或修改快照里的音源。
+该实例将同步执行、加载、取链和停滞预算分别缩短至 100 / 500 / 2000 / 1000ms，
+更新检查等待设为 0；结束后关闭专属实例并删除临时目录。健康接口每 75ms 发起一次真实请求，
+单次上限 750ms；另一个浏览器页面在导入期间实际点击设置、队列、音源导航。
+定向运行命令中的 `MIYIN_DISABLE_WORKER=1` 同时关闭通用入口默认主实例的下载 worker，
+避免与本组无关的快照下载任务被调度；本组用例无需外网或真实音源。
 
 > ⚠️ 鉴权模块会 `delete from settings where key='auth_token_override'`。
 > 因为该键优先级**高于环境变量**，且空字符串表示"刻意关闭鉴权"——
