@@ -71,6 +71,7 @@ docker compose up -d
 - 下载：`highest` 多源轮询 + 音质阶梯（含 flac24bit）；固定音质失败即停
 - 歌单导入：wy / tx / kg；多选下载；低分匹配人工确认
 - 可选歌词（外挂 / 内嵌）、元数据与封面写入、Token 鉴权、设置页
+- 内置 MCP 服务：本地 AI 客户端可搜索歌曲/歌单并提交下载，设置页管理开关与独立令牌（见 [MCP.md](MCP.md)）
 - 飞牛 **Native** `.fpk` 与 Docker 多架构镜像
 
 ## 说明

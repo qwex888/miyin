@@ -11,6 +11,9 @@ export default defineEventHandler((event) => {
   const path = relativeRequestPath(event)
   if (!path.startsWith('/api/')) return
   if (path === '/api/auth/login' || path === '/api/auth/me' || path === '/api/health') return
+  // MCP 端点用自己的 Bearer 令牌鉴权（见 utils/mcpAuth.ts）；
+  // 仅放行精确路径，/api/mcp/settings 仍需网页会话
+  if (path === '/api/mcp' || path === '/api/mcp/') return
 
   const authToken = getEffectiveAuthToken()
   if (!isAuthRequired(authToken)) {

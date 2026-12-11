@@ -46,7 +46,7 @@ const loadingText = ref('加载设置中…')
 const toast = useToast()
 const route = useRoute()
 const { refresh: refreshAuth } = useAuth()
-const settingsTab = ref<'basic' | 'auth'>('basic')
+const settingsTab = ref<'basic' | 'auth' | 'mcp'>('basic')
 
 type AuthTokenStatus = {
   authRequired: boolean
@@ -65,6 +65,122 @@ const showCurrentToken = ref(false)
 const showNewToken = ref(false)
 const showConfirmToken = ref(false)
 const authFormError = ref('')
+type McpStatus = {
+  enabled: boolean
+  token: string
+  source: 'settings' | 'env' | 'none'
+  endpoint: string
+}
+
+const mcpStatus = ref<McpStatus | null>(null)
+const mcpForm = reactive({ enabled: false, token: '' })
+const showMcpToken = ref(false)
+const mcpError = ref('')
+const mcpEndpointUrl = ref('')
+
+const mcpClientConfig = computed(() => {
+  const url = mcpEndpointUrl.value || '/api/mcp'
+  return `[mcp_servers.miyin]\nurl = "${url}"\nhttp_headers = { Authorization = "Bearer ${mcpForm.token || '<MCP 令牌>'}" }\n`
+})
+
+async function copyText(text: string, okText = '已复制') {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    toast.success(okText)
+  } catch {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    try {
+      document.execCommand('copy')
+      toast.success(okText)
+    } catch {
+      toast.error('复制失败，请手动选择')
+    } finally {
+      document.body.removeChild(area)
+    }
+  }
+}
+
+async function loadMcpStatus() {
+  try {
+    const res = await $fetch<McpStatus>('/api/mcp/settings')
+    mcpStatus.value = res
+    mcpForm.enabled = res.enabled
+    mcpForm.token = res.token
+  } catch {
+    mcpStatus.value = null
+  }
+}
+
+function applyMcpStatus(res: McpStatus) {
+  mcpStatus.value = res
+  mcpForm.enabled = res.enabled
+  mcpForm.token = res.token
+}
+
+async function saveMcp() {
+  mcpError.value = ''
+  if (mcpForm.token && !/^[A-Za-z0-9_-]{16,128}$/.test(mcpForm.token)) {
+    mcpError.value = 'MCP 令牌需为 16–128 位字母、数字、下划线或短横线'
+    toast.error(mcpError.value)
+    return
+  }
+  loadingText.value = '保存 MCP 设置…'
+  loading.value = true
+  try {
+    const res = await $fetch<McpStatus>('/api/mcp/settings', {
+      method: 'PUT',
+      body: { enabled: mcpForm.enabled, token: mcpForm.token },
+    })
+    applyMcpStatus(res)
+    toast.success(res.enabled ? 'MCP 已启用，立即生效' : 'MCP 已关闭')
+  } catch (e: unknown) {
+    const m = apiErrorMessage(e, '保存 MCP 设置失败')
+    mcpError.value = m
+    toast.error(m)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function generateMcpToken() {
+  mcpError.value = ''
+  loadingText.value = '生成 MCP 令牌…'
+  loading.value = true
+  try {
+    const res = await $fetch<McpStatus>('/api/mcp/settings', {
+      method: 'PUT',
+      body: { enabled: mcpForm.enabled, regenerate: true },
+    })
+    applyMcpStatus(res)
+    showMcpToken.value = true
+    toast.success('已生成新令牌，记得保存客户端配置')
+  } catch (e: unknown) {
+    const m = apiErrorMessage(e, '生成令牌失败')
+    mcpError.value = m
+    toast.error(m)
+  } finally {
+    loading.value = false
+  }
+}
+
+function copyMcpToken() {
+  void copyText(mcpForm.token, '令牌已复制')
+}
+
+function copyMcpEndpoint() {
+  void copyText(mcpEndpointUrl.value, '端点已复制')
+}
+
+function copyMcpClientConfig() {
+  void copyText(mcpClientConfig.value, 'Codex 配置已复制')
+}
+
 const {
   currentVersion,
   latest,
@@ -147,6 +263,7 @@ async function load() {
     albumFolderVars.value = res.albumFolderTemplateVars || []
     ffmpegAvailable.value = res.ffmpegAvailable ?? null
     await loadAuthStatus()
+    await loadMcpStatus()
     await refreshFnOsAuth({ notifyError: true })
     if (fnosAuth.value?.downloadDir) form.downloadDir = fnosAuth.value.downloadDir
   } catch (e: unknown) {
@@ -295,6 +412,8 @@ onMounted(async () => {
     void refreshFnOsAuth()
   })
   await load()
+  const base = useRuntimeConfig().app.baseURL || '/'
+  mcpEndpointUrl.value = `${window.location.origin}${base.replace(/\/$/, '')}${mcpStatus.value?.endpoint || '/api/mcp'}`
   if (consumePendingOpen() && showBadge.value) openChangelog()
   if (route.query.fnosAuth === '1') {
     settingsTab.value = 'basic'
@@ -335,6 +454,16 @@ useRegisterPageRefresh(async () => {
         @click="settingsTab = 'auth'"
       >
         访问口令
+      </button>
+      <button
+        type="button"
+        class="tab"
+        role="tab"
+        :class="{ active: settingsTab === 'mcp' }"
+        :aria-selected="settingsTab === 'mcp'"
+        @click="settingsTab = 'mcp'"
+      >
+        MCP
       </button>
     </div>
 
@@ -528,7 +657,7 @@ useRegisterPageRefresh(async () => {
     </form>
     </template>
 
-    <section v-else class="card auth-card">
+    <section v-else-if="settingsTab === 'auth'" class="card auth-card">
       <p class="hint">
         当前：
         <span :class="authStatus?.authRequired ? 'warn' : 'ok-inline'">
@@ -610,6 +739,74 @@ useRegisterPageRefresh(async () => {
         <p v-if="authFormError" class="err">{{ authFormError }}</p>
         <button class="btn" type="submit" :disabled="loading">更新口令</button>
       </form>
+    </section>
+
+    <section v-else class="card auth-card">
+      <p class="hint">
+        状态：
+        <span :class="mcpStatus?.enabled ? 'ok-inline' : 'warn'">
+          {{ mcpStatus?.enabled ? '已启用' : '未启用' }}
+        </span>
+        <template v-if="mcpStatus">
+          · 令牌来源 {{ mcpStatus.source === 'settings' ? '应用内设置' : mcpStatus.source === 'env' ? '环境变量 MCP_TOKEN' : '未配置' }}
+        </template>
+      </p>
+      <p class="hint">
+        MCP 让 Codex 等本地 AI 客户端直接搜索歌曲/歌单并提交下载。MCP 令牌独立于网页访问口令；
+        未启用或令牌不匹配时，MCP 端点一律拒绝请求。
+      </p>
+      <label class="check">
+        <input v-model="mcpForm.enabled" type="checkbox" />
+        启用 MCP 服务
+      </label>
+      <label>
+        <span>MCP 令牌（16–128 位字母、数字、下划线或短横线）</span>
+        <div class="token-wrap">
+          <input
+            v-model="mcpForm.token"
+            class="input token-input"
+            :type="showMcpToken ? 'text' : 'password'"
+            autocomplete="off"
+            placeholder="留空保存时会自动生成"
+          />
+          <button
+            class="token-toggle"
+            type="button"
+            :title="showMcpToken ? '隐藏' : '显示'"
+            :aria-label="showMcpToken ? '隐藏 MCP 令牌' : '显示 MCP 令牌'"
+            @click="showMcpToken = !showMcpToken"
+          >
+            <PasswordVisibilityIcon :visible="showMcpToken" />
+          </button>
+        </div>
+      </label>
+      <div class="mcp-actions">
+        <button class="btn btn-ghost btn-sm" type="button" @click="generateMcpToken">自动生成</button>
+        <button class="btn btn-ghost btn-sm" type="button" :disabled="!mcpForm.token" @click="copyMcpToken">复制令牌</button>
+      </div>
+      <label>
+        <span>MCP 端点</span>
+        <div class="token-wrap">
+          <input class="input token-input" :value="mcpEndpointUrl" readonly />
+          <button class="token-toggle" type="button" aria-label="复制 MCP 端点" @click="copyMcpEndpoint">复制</button>
+        </div>
+      </label>
+      <p class="hint">
+        设置页保存过配置后以这里为准；从未保存时，服务启动的
+        <code>MCP_TOKEN</code> 会自动生效。保存后立即生效，无需重启。
+      </p>
+      <p v-if="mcpError" class="err">{{ mcpError }}</p>
+      <div class="mcp-actions">
+        <button class="btn" type="button" :disabled="loading" @click="saveMcp">保存 MCP 设置</button>
+        <button class="btn btn-ghost" type="button" @click="copyMcpClientConfig">复制 Codex 配置</button>
+      </div>
+      <details class="mcp-config">
+        <summary>Codex 客户端配置（~/.codex/config.toml）</summary>
+        <pre>{{ mcpClientConfig }}</pre>
+      </details>
+      <p class="hint">
+        完整接入说明（工具清单、示例对话、排错）见仓库根目录 <code>MCP.md</code>。
+      </p>
     </section>
   </div>
 </template>
@@ -749,6 +946,30 @@ useRegisterPageRefresh(async () => {
 .token-toggle:hover {
   color: var(--text);
   background: hsl(var(--secondary));
+}
+.mcp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mcp-config {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  background: hsl(var(--secondary) / 0.35);
+}
+.mcp-config summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+.mcp-config pre {
+  margin: 10px 0 0;
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 .form label {
   display: grid;

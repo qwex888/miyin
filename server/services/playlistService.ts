@@ -10,6 +10,7 @@ import { enqueueDownload, batchEnqueueDownload, applyFolderTemplate, type Duplic
 import { getSettings } from './settingsService'
 import type { DuplicateMatch } from './duplicateGuard'
 import { assertDownloadDirWritable } from '../utils/downloadDir'
+import { appError } from '../utils/appError'
 
 export type PlaylistTrackDraft = {
   externalId?: string
@@ -1064,6 +1065,26 @@ export async function parsePlaylist(
     statusCode: 400,
     statusMessage: `暂不支持该歌单链接，目前支持 ${platformListText(PLAYLIST_PLATFORM_ORDER)} 歌单链接`,
   })
+}
+
+/**
+ * 按平台 + 歌单 id 解析（MCP 歌单搜索结果的入口）。
+ * id 只做数字校验，避免把任意字符串拼进上游 URL。
+ */
+export async function parsePlaylistById(
+  platform: string,
+  id: string,
+  opts?: { signal?: AbortSignal; onProgress?: (p: { index: number; total: number; title: string }) => void },
+): Promise<PlaylistDraft> {
+  const pid = String(id || '').trim()
+  if (!/^\d{3,}$/.test(pid)) {
+    throw appError({ statusCode: 400, message: '歌单 id 不合法' })
+  }
+  if (platform === 'wy') return parseNeteasePlaylist(pid, `https://music.163.com/#/playlist?id=${pid}`, opts)
+  if (platform === 'tx') return parseQqPlaylist(pid, `https://y.qq.com/n/ryqq/playlist/${pid}`, opts)
+  if (platform === 'kg') return parseKugouPlaylist(pid, `https://www.kugou.com/yy/special/single/${pid}.html`, opts)
+  if (platform === 'kw') return parseKuwoPlaylist(pid, `https://www.kuwo.cn/playlist_detail/${pid}`, opts)
+  throw appError({ statusCode: 400, message: `暂不支持平台: ${platformLabel(platform)}` })
 }
 
 async function parseNeteasePlaylist(

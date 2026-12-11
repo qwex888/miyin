@@ -58,6 +58,21 @@ CREATE TABLE IF NOT EXISTS download_tasks (
 CREATE INDEX IF NOT EXISTS idx_download_tasks_status ON download_tasks(status);
 CREATE INDEX IF NOT EXISTS idx_download_tasks_playlist_url ON download_tasks(playlist_url);
 CREATE INDEX IF NOT EXISTS idx_download_tasks_batch_id ON download_tasks(batch_id);
+
+-- MCP 幂等记录：同一个写入请求重试/并发只生效一次
+CREATE TABLE IF NOT EXISTS mcp_idempotency (
+  key TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+-- MCP 批次摘要：记录未入队/待选择/跳过等非任务结果，供状态查询合并
+CREATE TABLE IF NOT EXISTS mcp_batches (
+  batch_id TEXT PRIMARY KEY,
+  summary_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
 `
 
 export function openDb(dataDir?: string) {
