@@ -20,11 +20,17 @@ describe.skipIf(process.platform === 'win32')('音源故障隔离（外部进程
         const capture = (data: Buffer) => { output = (output + data.toString()).slice(-16000) }
         child.stdout.on('data', capture)
         child.stderr.on('data', capture)
+        /**
+         * 硬期限只用于回收「真的卡死」的子进程：
+         * 子 vitest 启动约 1–2s，夹具自身超时 5.5s，满载时并发 4 个 worker
+         * 会把启动与用例一起拖慢，8s 会被正常用例顶穿（曾误杀「then访问器」）。
+         * 25s 仍能在卡死时回收，但不会把负载抖动当成隔离失效。
+         */
         const timer = setTimeout(() => {
           if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL')
           else child.kill('SIGKILL')
           reject(new Error(`隔离子测试超过硬期限，已强制回收：${name}\n${output}`))
-        }, 8000)
+        }, 25000)
         child.once('error', (error) => { clearTimeout(timer); reject(error) })
         child.once('exit', (code) => {
           clearTimeout(timer)
@@ -33,6 +39,6 @@ describe.skipIf(process.platform === 'win32')('音源故障隔离（外部进程
         })
       })
       expect(result).toContain('1 passed')
-    }, 12000)
+    }, 30000)
   }
 })
