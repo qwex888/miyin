@@ -1,72 +1,24 @@
-## [0.5.4] - 2026-11-24
-
-### Added
-
-- 新增 e2e/ 真实 UI 回归套件（Playwright）：PC + 移动端 109 条用例，覆盖搜索/入队/队列/音源/设置/水合/可访问性/鉴权，含真实下载落盘与 ffprobe 音频校验 (@qwex888)
-
-- 整专下载新增「取消」按钮：拉取曲目或匹配入队过程中可随时中止，不再只能干等或刷新页面 (issue #43) (@chengwerit)
-
-### Fixed
-
-- 登录与鉴权失败提示改由 message 承载，statusMessage 回归标准 reason phrase，消除 h3 对非 ASCII 告警及未来清洗导致提示丢失的风险 (@qwex888)
-
-- 音源返回不可解码载荷（ffprobe 报 Header missing、参数全 0）时不再误判成功，改为判失败并换源，避免伪音频落盘 (@qwex888)
-
-- 设置页「检查更新」按钮在水合完成前被置为「检查中…」，消除首屏文案闪动与水合不一致告警 (@qwex888)
-- 下载进度推送增加背压保护：后台标签页或休眠客户端长时间不读取时不再持续占用内存 (@qwex888)
-
-- 下载目录不可写时按实际原因提示：磁盘满、只读挂载、路径不存在、同名文件占位分别给出对应处置建议，不再一律报「无写入权限」 (@qwex888)
-
-- 访问口令连续输错会逐步延长等待时间（1s→2s→…，上限 60s），累计 10 次锁定 5 分钟，避免 6 位数字口令被脚本穷举（安全） (@qwex888)
-
-- 批量取消 / 重试 / 换音质 / 换源改为分块处理：几千条一起操作时界面与下载进度不再卡顿 (@qwex888)
-
-- 下载队列的分类角标与统计改为增量计数：不再每次下载事件都做一次全表统计，曲库变大后界面更跟手 (@qwex888)
-
-- ffprobe / ffmpeg 子进程增加硬超时：网络挂载或损坏文件导致进程阻塞时，不再永久占住下载并发槽（表现为卡在某首歌、重启才恢复） (@qwex888)
-
-- 完整包里的音源 ID 未按文件名校验，可写到数据目录之外（任意 .js 写入）；客户端也无法再通过 musicInfo 透传内部字段（曾可借 __replaceOldFile 删除任意文件）（安全） (@qwex888)
-
-- 修复飞牛网关（子路径部署）下鉴权整体失效：请求路径判定用了带 baseURL 前缀的原始路径，导致所有接口被当成非 /api/ 请求放行（安全） (@qwex888)
-
-- 按筛选条件全选后，批量取消 / 重试 / 换音质 / 换源只作用于筛选结果，不再误伤筛选外的任务；与批量删除共用同一套 fail-closed 筛选解析 (@qwex888, PR #49)
-
-- 整专下载超过 3 分钟没收到任何进度时自动中止并说明原因，网络半开不再无限转圈；已经入队的曲目照常下载 (issue #43) (@qwex888)
-
-- 修复下载队列按音质/平台等条件筛选后点「全选」批量删除，会把该分类下全部音质的记录（含本地文件）一并删掉：现在删除范围与列表、tab 角标显示的条数一致；非法筛选参数直接拒绝，部分任务删除失败时提示未删除条数 (@fanyouzhao, PR #48)
-
-- 下载失败的「失败自动换源」开关真正生效：未登录、该源无版权、直链失效这类只对当前音源成立的错误，在还有别的音源时改为换源重试（最多仍受重试次数限制），不再一次失败即终止 (@qwex888)
-
-- 下载失败时的归因不再指错方向：混合场景（部分音源只给试听、部分返回错误页）如实分别说明；还有音源没试完时提示「可点重试继续」，内容坏但仍有可用音源时自动换源继续，不再一次失败即终止 (@qwex888)
-
-- 修复音源返回网页/错误页时把 HTML 当成歌曲保存的问题：ffprobe 明确解析不出音频流时判定为无效内容，换下一个音源重试，不再污染曲库 (@chengwerit, PR #46)
-- 未安装 ffmpeg 的环境不再因内容校验而拒收正常音频：ffprobe 不可用时降级为「文本载荷自证」，只拒 HTML/XML/JSON/纯文本，其余格式照常落盘 (@qwex888)
-- 修复搜索结果翻页到末尾后混入上游推荐内容（QQ 索引耗尽后不返回空页，而是用 OST/同歌手作品凑满一页） (@qwex888)
-- 修复超长专辑/有声书曲目加载不全：QQ 音乐超过 1000 集、酷狗超过 100 集后无法查看与下载 (issue #40) (@qwex888, PR #40)
-- 修复入队时歌曲已在下载记录中会卡在「入队中…」：搜索 / 专辑 / 歌单导入的判重弹窗被加载遮罩盖住导致所有按钮点不了，现在完成裁决后才显示入队进度 (issue #41) (@chengwerit)
+## [0.5.5] - 2026-12-11
 
 ### Changed
 
-- 音源新增/编辑抽屉支持 Esc 关闭，打开后焦点进入抽屉并在内部循环，关闭后归还触发按钮（键盘操作不再掉出弹窗） (@qwex888)
-
-- 专辑详情改为分页加载（触底/手动加载更多），新增「整专下载」服务端流式拉全并显示入队进度 (@qwex888, PR #40)
+- 维护版本更新
 
 
 ---
 
 ## 技术溯源
 
-完整对比：[v0.5.3...v0.5.4](https://github.com/qwex888/miyin/compare/v0.5.3...v0.5.4)
+完整对比：[v0.5.4...v0.5.5](https://github.com/qwex888/miyin/compare/v0.5.4...v0.5.5)
 
 ### Commits
 
-- [`d7a4d62`](https://github.com/qwex888/miyin/commit/d7a4d62b1094d6906420ea623119e3053bfdd996) test: 新增E2E测试套件并修复多项问题 _(qwex888)_
-- [`9a55efa`](https://github.com/qwex888/miyin/commit/9a55efa38eddd46829efe59d42e34facd9785c7c) perf(queue): 统计改增量计数、批量操作分块、登录限流、SSE 背压 (#52) _(yocat)_
-- [`752bb1a`](https://github.com/qwex888/miyin/commit/752bb1ac080a8a7d74362b03e49fc0a8da3de7ca) fix(security): 子路径部署鉴权失效、音源 ID 路径穿越、内部字段透传，并为子进程补超时 (#51) _(yocat)_
-- [`c4faa39`](https://github.com/qwex888/miyin/commit/c4faa39be0a63730cafb01613e29e8f6f682529b) fix(queue): 批量取消/重试/换音质/换源跟随筛选条件 (#49) _(yocat)_
-- [`d3cca0b`](https://github.com/qwex888/miyin/commit/d3cca0b1de2a84298e9b10e70d9ac0e9ec2d9015) fix(download): 修复判重弹窗被 loading 遮罩挡住导致批量入队卡死 (#42) _(chengwerit)_
-- [`ee33332`](https://github.com/qwex888/miyin/commit/ee33332b0d4a03b8810d61700ebda9dab5961268) feat(download): 整专下载支持取消，修复流式中途卡住只能干等或刷新 (#44) _(chengwerit)_
-- [`4f7bb94`](https://github.com/qwex888/miyin/commit/4f7bb94cf2151d819e2823a84c5fd13bf2ebb114) fix(queue): 批量删除跟随当前筛选条件，不再删掉其他音质的下载记录 (#48) _(fanyouzhao)_
-- [`36fa5a2`](https://github.com/qwex888/miyin/commit/36fa5a2d1a1452c8506a66923c65eb62b4a4002c) fix(download): 拒绝非音频内容，避免 HTML 落地页被当成歌曲落盘 (#46) _(chengwerit)_
-- [`36114ea`](https://github.com/qwex888/miyin/commit/36114ea8a3781f086a64cba4e93083f48010672c) fix(search): 修复搜索结果末尾混入上游推荐内容 _(qwex888)_
-- [`19bb9e8`](https://github.com/qwex888/miyin/commit/19bb9e8ac0ac568cd20bde64870d21a63e24f8f7) feat(album): 修复超长专辑加载不全，新增分页与整专流式下载 _(qwex888)_
+- [`2d39cff`](https://github.com/qwex888/miyin/commit/2d39cff5d6e2bc5f61dc00a7dc06a8fdf7affbcb) test: widen isolation child hard timeout for loaded machines _(qwex888)_
+- [`9a89918`](https://github.com/qwex888/miyin/commit/9a89918cd53843504bba0308f318923ce4e29bc1) feat(download): enforce requested quality and duration limits with verification report _(qwex888)_
+- [`bf93cc8`](https://github.com/qwex888/miyin/commit/bf93cc885275712fea776f97066c698646ca74eb) feat(mcp): add DSH client config and require serverInfo.version _(qwex888)_
+- [`e064a4e`](https://github.com/qwex888/miyin/commit/e064a4e98714398161e5a17c8006bc5388b2439e) docs: clarify MCP settings auth scope _(qwex888)_
+- [`6f04c32`](https://github.com/qwex888/miyin/commit/6f04c32b1ea4f3072aba261d4c586fb68bc1ee50) fix(mcp): prune stale idempotency records and cover commit rollback _(qwex888)_
+- [`cae5568`](https://github.com/qwex888/miyin/commit/cae5568c41ad16b414046a732fe1015c5a9057e9) feat(mcp): add built-in MCP server with settings UI and client guide _(qwex888)_
+- [`4165831`](https://github.com/qwex888/miyin/commit/4165831a606a08ec4c288aa16581ccdca72130f0) docs: add MCP settings and client guide design _(qwex888)_
+- [`5cb016f`](https://github.com/qwex888/miyin/commit/5cb016f84bd94d5a953a93835d767c56564c6c88) docs: add MCP music download design _(qwex888)_
+- [`94718ec`](https://github.com/qwex888/miyin/commit/94718ecff92131e4090b3018e9790328ef0668fd) feat: 添加音源运行时隔离与故障处理机制 _(qwex888)_
