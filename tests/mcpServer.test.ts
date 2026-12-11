@@ -37,6 +37,8 @@ describe('mcpServer', () => {
     expect(body.result.protocolVersion).toBe('2025-06-18')
     expect(body.result.capabilities.tools).toBeTruthy()
     expect(body.result.serverInfo.name).toBe('miyin')
+    expect(typeof body.result.serverInfo.version).toBe('string')
+    expect(body.result.serverInfo.version.length).toBeGreaterThan(0)
     expect(body.result.instructions).toBe(MCP_INSTRUCTIONS)
     expect(MCP_INSTRUCTIONS.length).toBeGreaterThan(0)
   })

@@ -43,6 +43,18 @@ function toolInputSchema(schema: z.ZodType) {
 
 const READ_ONLY_TOOLS = new Set(['search_tracks', 'search_playlists', 'get_playlist', 'get_download_status'])
 
+/** MCP 要求 serverInfo.version；运行期取 Nuxt public 配置，测试环境回退 0.0.0 */
+function serverVersion(): string {
+  const fromEnv = process.env.NUXT_PUBLIC_APP_VERSION || process.env.APP_VERSION
+  if (fromEnv) return fromEnv
+  try {
+    const config = useRuntimeConfig() as { public?: { appVersion?: string } }
+    return String(config?.public?.appVersion || '0.0.0')
+  } catch {
+    return '0.0.0'
+  }
+}
+
 export function listMcpTools() {
   return MCP_TOOLS.map((tool) => ({
     name: tool.name,
@@ -126,7 +138,7 @@ export async function handleMcpMessage(message: unknown): Promise<McpHttpResult>
         result: {
           protocolVersion,
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'miyin', title: '觅音 Miyin' },
+          serverInfo: { name: 'miyin', title: '觅音 Miyin', version: serverVersion() },
           instructions: MCP_INSTRUCTIONS,
         },
       },

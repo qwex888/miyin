@@ -78,10 +78,33 @@ const showMcpToken = ref(false)
 const mcpError = ref('')
 const mcpEndpointUrl = ref('')
 
+const mcpClientKind = ref<'dsh' | 'codex'>('dsh')
+
 const mcpClientConfig = computed(() => {
   const url = mcpEndpointUrl.value || '/api/mcp'
-  return `[mcp_servers.miyin]\nurl = "${url}"\nhttp_headers = { Authorization = "Bearer ${mcpForm.token || '<MCP 令牌>'}" }\n`
+  const token = mcpForm.token || 'mcp_xxxxxxxx'
+  if (mcpClientKind.value === 'dsh') {
+    return [
+      '- insert:',
+      '    - id: miyin-mcp',
+      "      name: '@deepseek-ai/dsh-mcp-client'",
+      '      config:',
+      '        serverName: miyin',
+      '        transport: streamable-http',
+      `        url: ${url}`,
+      '        headers:',
+      `          Authorization: 'Bearer ${token}'`,
+      '        toolCallTimeoutMs: 60000',
+    ].join('\n')
+  }
+  return `[mcp_servers.miyin]\nurl = "${url}"\nhttp_headers = { Authorization = "Bearer ${token}" }\n`
 })
+
+const mcpClientTitle = computed(() =>
+  mcpClientKind.value === 'dsh'
+    ? 'DSH 配置（~/.dsh/profiles/web/cordis.patch.yml）'
+    : 'Codex 配置（~/.codex/config.toml）',
+)
 
 async function copyText(text: string, okText = '已复制') {
   if (!text) return
@@ -178,7 +201,8 @@ function copyMcpEndpoint() {
 }
 
 function copyMcpClientConfig() {
-  void copyText(mcpClientConfig.value, 'Codex 配置已复制')
+  const label = mcpClientKind.value === 'dsh' ? 'DSH 配置' : 'Codex 配置'
+  void copyText(mcpClientConfig.value, `${label}已复制`)
 }
 
 const {
@@ -798,14 +822,35 @@ useRegisterPageRefresh(async () => {
       <p v-if="mcpError" class="err">{{ mcpError }}</p>
       <div class="mcp-actions">
         <button class="btn" type="button" :disabled="loading" @click="saveMcp">保存 MCP 设置</button>
-        <button class="btn btn-ghost" type="button" @click="copyMcpClientConfig">复制 Codex 配置</button>
+        <div class="mcp-client-pick" role="group" aria-label="客户端类型">
+          <button
+            class="btn btn-sm"
+            :class="{ 'btn-ghost': mcpClientKind !== 'dsh' }"
+            type="button"
+            :aria-pressed="mcpClientKind === 'dsh'"
+            @click="mcpClientKind = 'dsh'"
+          >
+            DSH
+          </button>
+          <button
+            class="btn btn-sm"
+            :class="{ 'btn-ghost': mcpClientKind !== 'codex' }"
+            type="button"
+            :aria-pressed="mcpClientKind === 'codex'"
+            @click="mcpClientKind = 'codex'"
+          >
+            Codex
+          </button>
+        </div>
+        <button class="btn btn-ghost" type="button" @click="copyMcpClientConfig">复制配置</button>
       </div>
       <details class="mcp-config">
-        <summary>Codex 客户端配置（~/.codex/config.toml）</summary>
+        <summary>{{ mcpClientTitle }}</summary>
         <pre>{{ mcpClientConfig }}</pre>
       </details>
       <p class="hint">
-        完整接入说明（工具清单、示例对话、排错）见仓库根目录 <code>MCP.md</code>。
+        完整接入说明（工具清单、示例对话、排错）见仓库根目录
+        <a class="mcp-guide-link" href="https://github.com/qwex888/miyin/blob/main/MCP.md" target="_blank" rel="noopener noreferrer">MCP.md</a>。
       </p>
     </section>
   </div>
@@ -951,6 +996,14 @@ useRegisterPageRefresh(async () => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+.mcp-client-pick {
+  display: inline-flex;
+  gap: 6px;
+}
+.mcp-guide-link {
+  color: var(--accent);
+  text-decoration: underline;
 }
 .mcp-config {
   border: 1px solid var(--border);

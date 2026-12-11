@@ -18,6 +18,38 @@
 
 ## 2. 配置客户端
 
+### DSH（DeepSeek Harness）
+
+DSH 的 MCP 支持由官方插件 `@deepseek-ai/dsh-mcp-client` 提供，随 `@deepseek-ai/dsh` 自带，无需额外安装。
+
+配置写入当前 profile 的用户 patch 层。常规 `dsh web` 的 profile 是 `web`，文件为
+`~/.dsh/profiles/web/cordis.patch.yml`（`DSH_HOME` 默认 `~/.dsh`）：
+
+```yaml
+- insert:
+    - id: miyin-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: miyin
+        transport: streamable-http
+        url: http://127.0.0.1:18980/api/mcp
+        headers:
+          Authorization: 'Bearer mcp_xxxxxxxx'
+        toolCallTimeoutMs: 60000
+```
+
+只想临时试用时，把同样的内容存成 `miyin.cordis.yml`，启动时叠加：
+
+```bash
+dsh web --patch ./miyin.cordis.yml
+```
+
+- 工具会以 `mcp__miyin__search_tracks`、`mcp__miyin__enqueue_tracks` 这类名字出现。
+- 修改配置后新开一个会话；首次连接是异步发现工具，等 `mcp__miyin__*` 出现再发指令。
+- 断线时插件会按退避策略自动重连；重连预算耗尽后工具被注销，重启或重载 `dsh web` 恢复。
+- 已在 DSH `0.2.2-rc.5`（MCP 客户端库 `2.5.0`）上实测握手、工具发现、搜索与入队。
+- 同一份配置也可写到 `$DSH_HOME/cordis.patch.yml`，对本机所有 profile 生效；不要覆盖已有内容，只追加这一个 `insert` 条目。
+
 ### Codex CLI / ChatGPT 桌面端
 
 编辑 `~/.codex/config.toml`（或项目的 `.codex/config.toml`）：

@@ -13,7 +13,7 @@
 - 令牌取值优先级：设置页保存的值 > 环境变量 `MCP_TOKEN`。设置页未保存过时，检测到 `MCP_TOKEN` 即视为已启用。设置页显式关闭后不再接受任何令牌。
 - 设置页新增「MCP」标签页：启用开关、令牌输入（显示/隐藏）、自动生成、复制、端点地址展示与复制、Codex 客户端配置一键复制。自动生成使用 `mcp_` 前缀加 24 字节随机值；自定义令牌限 16–128 位字母、数字、下划线和短横线。保存后立即生效，无需重启。
 - 仓库根目录提供 `MCP.md` 接入说明，包含端点、鉴权、Codex 配置、工具清单、示例对话、排错与安全建议，并在 README 中链接，方便 AI 客户端读取和学习。
-- 首版使用无会话的 JSON 响应模式，通过 POST 完成协议初始化和工具调用。客户端尝试用 GET 打开事件流时返回 405。下载进度通过状态工具查询。接入文档提供 Codex 配置和三种部署的地址示例。 [MCP 传输规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [Codex MCP 配置](https://developers.openai.com/codex/mcp)
+- 首版使用无会话的 JSON 响应模式，通过 POST 完成协议初始化和工具调用。客户端尝试用 GET 打开事件流时返回 405。下载进度通过状态工具查询。接入文档提供 DSH（DeepSeek Harness）与 Codex 配置，以及三种部署的地址示例。 [MCP 传输规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [Codex MCP 配置](https://developers.openai.com/codex/mcp)
 
 ## 首版工具
 
