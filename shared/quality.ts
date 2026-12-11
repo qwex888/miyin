@@ -134,3 +134,49 @@ export function correctedQualityFromProbe(
   }
   return claimed
 }
+
+/** 是否为明确请求的具体档位（`highest` / 空 / 未知值 = 不设硬目标） */
+export function isExplicitQuality(quality: string | null | undefined): boolean {
+  return qualityRank(quality) != null
+}
+
+export type MeasuredAudio = {
+  /** 容器/编码是否为无损（flac / wav / alac / ape 等） */
+  lossless: boolean
+  /** ffprobe 实测位深；拿不到时为 null */
+  bitsPerSample: number | null
+  /** 按体积与时长估算的平均码率；拿不到时为 null */
+  kbps: number | null
+}
+
+/**
+ * 实测内容是否满足请求档位。
+ *
+ * - 返回 `null` 表示**证据不足**（码率/位深缺失）→ 调用方不应据此拒绝
+ * - `flac` / `flac24bit`：必须无损；`flac24bit` 还要求位深 ≥ 24
+ * - 有损档位：只校验最低平均码率（高于请求档位同样合格）
+ *
+ * 与 `qualityPlausibility` 的区别：那个判断「内容配不配得上它自己声称的档位」，
+ * 本函数判断「内容配不配得上用户真正要求的档位」。
+ */
+export function meetsRequestedQuality(
+  requested: string | null | undefined,
+  measured: MeasuredAudio,
+): boolean | null {
+  if (!isExplicitQuality(requested)) return null
+  const quality = String(requested)
+
+  if (quality === 'flac' || quality === 'flac24bit') {
+    if (!measured.lossless) return false
+    if (quality === 'flac24bit') {
+      if (measured.bitsPerSample != null) return measured.bitsPerSample >= 24
+      return measured.kbps == null ? null : measured.kbps >= MIN_KBPS_BY_QUALITY.flac24bit!
+    }
+    return true
+  }
+
+  if (measured.kbps == null) return null
+  const min = MIN_KBPS_BY_QUALITY[quality]
+  if (min == null) return null
+  return measured.kbps >= min
+}

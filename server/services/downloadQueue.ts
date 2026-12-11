@@ -39,11 +39,21 @@ import {
   minFullTrackBytes,
   previewClipError,
   previewSizeError,
+  durationMismatchError,
+  isDurationOverrun,
+  qualityBelowError,
   probeAudioContent,
   probeCandidate,
   type CandidateVerdict,
 } from '../utils/audioPreview'
-import { correctedQualityFromProbe, qualityFromBitrate } from '#shared/quality'
+import {
+  correctedQualityFromProbe,
+  estimateBitrateKbps,
+  isExplicitQuality,
+  meetsRequestedQuality,
+  qualityFromBitrate,
+  qualityPlausibility,
+} from '#shared/quality'
 import { nextStatusAfterFailure, isRetryableError, isAllowedQuality } from './downloadState'
 import { msUntilCanStartTask } from '../utils/downloadIntervals'
 export type { TaskStatus } from './downloadState'
@@ -73,6 +83,7 @@ export type DownloadTaskRow = {
   playlist_url: string | null
   music_info_json: string | null
   file_size: number | null
+  verify_json: string | null
   dedup_key: string | null
   search_text: string | null
   created_at: string
@@ -1354,6 +1365,14 @@ export async function batchSwitchSourceAndRetry(
 const lastEmitTimeByTaskId = new Map<string, number>()
 const lastEmitProgressByTaskId = new Map<string, number>()
 
+/** 容器/编码是否无损：用于「请求无损却下到有损」的硬校验 */
+function isLosslessAudio(sniffedExt: string | null, codec: string | null): boolean {
+  if (sniffedExt === 'flac' || sniffedExt === 'wav' || sniffedExt === 'ape') return true
+  const c = (codec || '').toLowerCase()
+  if (!c) return false
+  return c === 'flac' || c === 'alac' || c === 'ape' || c === 'wavpack' || c.startsWith('pcm_')
+}
+
 function updateTask(
   id: string,
   patch: Partial<DownloadTaskRow>,
@@ -1529,6 +1548,8 @@ async function processTask(task: DownloadTaskRow) {
     const folderPrefix =
       typeof musicInfo.__folderPrefix === 'string' ? musicInfo.__folderPrefix : null
     const qualityPref = task.quality || settings.defaultQuality
+    /** 明确请求的档位；`highest` 不设硬目标，保持最优可用降级 */
+    const requestedQuality = isExplicitQuality(qualityPref) ? qualityPref : null
 
     /**
      * 已确认不可用而需要跳过的 `sourceId@quality` 组合（试听 / 谎报档位 / 内容不是音频）。
@@ -1615,6 +1636,24 @@ async function processTask(task: DownloadTaskRow) {
         }
         if (probe.verdict === 'error') {
           console.warn(`[download] ${task.title}: ${key} 探测失败（${probe.reason}）→ 跳过`)
+          return
+        }
+        // 明确请求了档位时，估算码率配不上就直接换源；`highest` 不做此限制
+        if (
+          requestedQuality &&
+          probe.estKbps != null &&
+          qualityPlausibility(probe.estKbps, requestedQuality) === 'implausible'
+        ) {
+          previewBlocked.add(key)
+          blockedReasons[key] = 'quality'
+          recordSourceOutcome({
+            sourceId: cand.sourceId,
+            platform: task.platform,
+            outcome: 'quality-lie',
+          })
+          console.warn(
+            `[download] ${task.title}: ${key} 估算 ${Math.round(probe.estKbps)}kbps 低于请求 ${requestedQuality} → 排除`,
+          )
           return
         }
         candidates.push({ ...cand, estKbps: probe.estKbps, verdict: probe.verdict })
@@ -1789,6 +1828,24 @@ async function processTask(task: DownloadTaskRow) {
           }
         }
         const actual = info?.durationSec ?? null
+        const probedKbps = estimateBitrateKbps(fileSize, actual)
+
+        // 明确请求档位：实测内容必须达标，否则换源（`highest` 不设硬目标）
+        if (requestedQuality && info) {
+          const meets = meetsRequestedQuality(requestedQuality, {
+            lossless: isLosslessAudio(sniffed, info.codec),
+            bitsPerSample: info.bitsPerRawSample,
+            kbps: probedKbps,
+          })
+          if (meets === false) {
+            throw qualityBelowError(requestedQuality, {
+              durationSec: actual,
+              kbps: probedKbps,
+              codec: info.codec,
+            })
+          }
+        }
+
         if (actual != null) {
           if (expectedDuration && expectedDuration > 0 && isLikelyPreviewClip(actual, expectedDuration)) {
             throw previewClipError(actual, expectedDuration)
@@ -1798,6 +1855,10 @@ async function processTask(task: DownloadTaskRow) {
             isLikelyPreviewByAbsoluteDuration(actual, fileSize)
           ) {
             throw previewClipError(actual, null)
+          }
+          // 同名但明显更长的版本（Live / 拼接 / 串烧）不是用户要的文件
+          if (expectedDuration && expectedDuration > 0 && isDurationOverrun(actual, expectedDuration)) {
+            throw durationMismatchError(actual, expectedDuration)
           }
         }
 
@@ -1817,23 +1878,49 @@ async function processTask(task: DownloadTaskRow) {
           plannedPath = fixed.plannedPath
           filePath = plannedPath
         }
+
+        // 校验结果随任务持久化，供队列与 MCP 状态查询展示
+        if (info) {
+          updateTask(task.id, {
+            verify_json: JSON.stringify({
+              requested: requestedQuality ?? 'highest',
+              actual: quality,
+              durationSec: actual,
+              expectedDurationSec: expectedDuration,
+              bitrateKbps: probedKbps != null ? Math.round(probedKbps) : null,
+              codec: info.codec,
+              bitsPerSample: info.bitsPerRawSample,
+              sampleRate: info.sampleRate,
+              channels: info.channels,
+              checkedAt: new Date().toISOString(),
+            }),
+          })
+        }
       } catch (err: unknown) {
         const code = String((err as { code?: string })?.code)
-        if (code !== 'PREVIEW_CLIP' && code !== 'QUALITY_MISMATCH' && code !== 'INVALID_CONTENT') {
+        if (
+          code !== 'PREVIEW_CLIP' &&
+          code !== 'QUALITY_MISMATCH' &&
+          code !== 'INVALID_CONTENT' &&
+          code !== 'QUALITY_BELOW' &&
+          code !== 'DURATION_MISMATCH'
+        ) {
           throw err
         }
         previewBlocked.add(key)
         blockedReasons[key] =
           code === 'INVALID_CONTENT'
             ? 'invalid'
-            : code === 'QUALITY_MISMATCH'
-              ? 'quality-lie'
-              : 'preview'
+            : code === 'QUALITY_MISMATCH' || code === 'QUALITY_BELOW'
+              ? 'quality'
+              : code === 'DURATION_MISMATCH'
+                ? 'duration'
+                : 'preview'
         recordSourceOutcome({
           sourceId: cand.sourceId,
           platform: task.platform,
           outcome:
-            code === 'QUALITY_MISMATCH'
+            code === 'QUALITY_MISMATCH' || code === 'QUALITY_BELOW' || code === 'DURATION_MISMATCH'
               ? 'quality-lie'
               : code === 'INVALID_CONTENT'
                 ? 'invalid-content'

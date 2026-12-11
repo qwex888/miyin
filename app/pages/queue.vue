@@ -19,6 +19,7 @@ type Task = {
   file_path: string | null
   lyric_path: string | null
   file_size: number | null
+  verify_json?: string | null
   batch_id?: string | null
 }
 
@@ -470,6 +471,27 @@ function sourceText(t: Task) {
 function qualityText(quality: string | null | undefined) {
   if (!quality) return ''
   return `音质：${qualityLabel(quality)}`
+}
+
+/** 下载后校验结果：实测时长 / 码率 / 位深 / 采样率 */
+function verifyText(t: Task) {
+  if (!t.verify_json) return ''
+  try {
+    const v = JSON.parse(t.verify_json) as {
+      durationSec?: number | null
+      bitrateKbps?: number | null
+      bitsPerSample?: number | null
+      sampleRate?: number | null
+    }
+    const parts: string[] = []
+    if (v.durationSec) parts.push(`${v.durationSec.toFixed(1)}s`)
+    if (v.bitrateKbps) parts.push(`${v.bitrateKbps}kbps`)
+    if (v.bitsPerSample) parts.push(`${v.bitsPerSample}bit`)
+    if (v.sampleRate) parts.push(`${(v.sampleRate / 1000).toFixed(1)}kHz`)
+    return parts.length ? `已校验 ${parts.join(' · ')}` : ''
+  } catch {
+    return ''
+  }
 }
 
 /** attempts=失败次数；≥1 时语义化为「已重试下载 N 次」 */
@@ -1256,6 +1278,7 @@ useRegisterPageRefresh(async () => {
                 <span v-if="sourceText(t)">{{ sourceText(t) }}</span>
                 <span v-if="t.quality">{{ qualityText(t.quality) }}</span>
                 <span v-if="t.file_size">{{ formatSize(t.file_size) }}</span>
+                <span v-if="verifyText(t)">{{ verifyText(t) }}</span>
                 <span v-if="attemptsText(t.attempts)">{{ attemptsText(t.attempts) }}</span>
               </div>
 

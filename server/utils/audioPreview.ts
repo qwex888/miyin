@@ -67,6 +67,20 @@ export function isLikelyPreviewByAbsoluteDuration(
   return true
 }
 
+/**
+ * 时长上限：实际明显长于预期 → 视为下错了版本（Live / 拼接 / 串烧）。
+ *
+ * 容差取「预期 20% + 15 秒」：短曲的片头片尾差异会用满固定余量，
+ * 长曲则按比例放宽；10 分钟的 Live 相对 4 分半的原曲会稳定命中。
+ */
+export const DURATION_OVERRUN_RATIO = 0.2
+export const DURATION_OVERRUN_FLOOR_SEC = 15
+
+export function isDurationOverrun(actualSec: number, expectedSec: number): boolean {
+  if (!(actualSec > 0) || !(expectedSec > 0)) return false
+  return actualSec > expectedSec * (1 + DURATION_OVERRUN_RATIO) + DURATION_OVERRUN_FLOOR_SEC
+}
+
 export function isLikelyPreviewUrl(url: string): boolean {
   return /preview|trial|clip|试听|audition|snippet|fragment|试听\d/i.test(url)
 }
@@ -246,6 +260,32 @@ export function previewClipError(actualSec: number, expectedSec?: number | null)
   return err
 }
 
+export function durationMismatchError(actualSec: number, expectedSec: number): Error {
+  const err = new Error(
+    `时长与预期不符（实际 ${Math.round(actualSec)}s / 期望约 ${Math.round(expectedSec)}s，疑似 Live/拼接版），请换源后重试`,
+  )
+  ;(err as any).code = 'DURATION_MISMATCH'
+  return err
+}
+
+export function qualityBelowError(
+  requested: string,
+  detail: { durationSec: number | null; kbps: number | null; codec: string | null },
+): Error {
+  const facts = [
+    detail.codec ? `编码 ${detail.codec}` : null,
+    detail.kbps != null ? `实测约 ${Math.round(detail.kbps)}kbps` : null,
+    detail.durationSec != null ? `时长 ${Math.round(detail.durationSec)}s` : null,
+  ]
+    .filter(Boolean)
+    .join(' / ')
+  const err = new Error(
+    `实测音质低于请求档位 ${requested}${facts ? `（${facts}）` : ''}，请换源后重试`,
+  )
+  ;(err as any).code = 'QUALITY_BELOW'
+  return err
+}
+
 export function previewSizeError(contentLength: number, expectedSec: number): Error {
   const err = new Error(
     `响应体积过小（${Math.round(contentLength / 1024)}KB，期望时长约 ${Math.round(expectedSec)}s），疑似试听，请换源后重试`,
@@ -304,7 +344,7 @@ export function allMixedContentError(
 }
 
 /** 排除原因 —— 收尾文案与重试判定都要据此分支（试听与内容坏的处置方向相反） */
-export type BlockedReason = 'preview' | 'invalid' | 'quality-lie'
+export type BlockedReason = 'preview' | 'invalid' | 'quality-lie' | 'quality' | 'duration'
 
 /**
  * 按「已排除项的实际原因」挑收尾错误。
@@ -323,13 +363,59 @@ export function blockedOutcomeError(
   hasMore: boolean,
 ): Error {
   let invalid = 0
+  let quality = 0
+  let duration = 0
   for (const key of blocked) {
     if (reasons[key] === 'invalid') invalid++
+    else if (reasons[key] === 'quality') quality++
+    else if (reasons[key] === 'duration') duration++
   }
   const tried = blocked.size
-  if (invalid === 0) return allPreviewError(tried, hasMore)
-  if (invalid === tried) return allInvalidContentError(tried, hasMore)
-  return allMixedContentError(tried - invalid, invalid, hasMore)
+  if (quality === 0 && duration === 0) {
+    if (invalid === 0) return allPreviewError(tried, hasMore)
+    if (invalid === tried) return allInvalidContentError(tried, hasMore)
+    return allMixedContentError(tried - invalid, invalid, hasMore)
+  }
+  if (quality === tried) return allQualityBelowError(tried, hasMore)
+  if (duration === tried) return allDurationMismatchError(tried, hasMore)
+  return mixedVerificationError(
+    { preview: tried - invalid - quality - duration, invalid, quality, duration },
+    hasMore,
+  )
+}
+
+export function allQualityBelowError(tried: number, hasMore: boolean): Error {
+  const tail = hasMore ? '，可点「重试」继续尝试其余音源' : ''
+  const err = new Error(`已试过 ${tried} 个音源/音质组合，实测音质均低于请求档位${tail}`)
+  ;(err as any).code = 'QUALITY_BELOW'
+  ;(err as any).hasMore = hasMore
+  return err
+}
+
+export function allDurationMismatchError(tried: number, hasMore: boolean): Error {
+  const tail = hasMore ? '，可点「重试」继续尝试其余音源' : ''
+  const err = new Error(
+    `已试过 ${tried} 个音源/音质组合，实测时长均与预期不符（疑似 Live/拼接版）${tail}`,
+  )
+  ;(err as any).code = 'DURATION_MISMATCH'
+  ;(err as any).hasMore = hasMore
+  return err
+}
+
+function mixedVerificationError(
+  counts: { preview: number; invalid: number; quality: number; duration: number },
+  hasMore: boolean,
+): Error {
+  const parts: string[] = []
+  if (counts.preview > 0) parts.push(`${counts.preview} 个只返回试听片段`)
+  if (counts.invalid > 0) parts.push(`${counts.invalid} 个未返回可识别的音频内容`)
+  if (counts.quality > 0) parts.push(`${counts.quality} 个音质低于请求档位`)
+  if (counts.duration > 0) parts.push(`${counts.duration} 个时长与预期不符`)
+  const tail = hasMore ? '，可点「重试」继续尝试其余音源' : ''
+  const err = new Error(`候选均未通过校验：${parts.join('，')}${tail}`)
+  ;(err as any).code = 'QUALITY_BELOW'
+  ;(err as any).hasMore = hasMore
+  return err
 }
 
 /**

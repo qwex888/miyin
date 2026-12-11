@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS download_tasks (
   playlist_url TEXT,
   music_info_json TEXT,
   file_size INTEGER,
+  verify_json TEXT,
   dedup_key TEXT,
   search_text TEXT,
   created_at TEXT NOT NULL,
@@ -109,6 +110,10 @@ function migrateSchema(db: Database.Database) {
   }
   if (!taskNames.has('search_text')) {
     db.exec(`ALTER TABLE download_tasks ADD COLUMN search_text TEXT`)
+  }
+  // 下载后校验结果（实测时长/码率/位深），供队列与 MCP 状态展示
+  if (!taskNames.has('verify_json')) {
+    db.exec(`ALTER TABLE download_tasks ADD COLUMN verify_json TEXT`)
   }
 
   db.exec(`

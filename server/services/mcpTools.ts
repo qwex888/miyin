@@ -476,6 +476,15 @@ async function enqueuePlaylistTool(rawArgs: unknown) {
   )
 }
 
+function parseVerification(raw: string | null) {
+  if (!raw) return undefined
+  try {
+    return JSON.parse(raw) as Record<string, unknown>
+  } catch {
+    return undefined
+  }
+}
+
 function compactTask(task: DownloadTaskRow) {
   return {
     taskId: task.id,
@@ -487,6 +496,7 @@ function compactTask(task: DownloadTaskRow) {
     status: task.status,
     progress: task.progress,
     error: task.error || undefined,
+    verification: parseVerification(task.verify_json),
     createdAt: task.created_at,
     updatedAt: task.updated_at,
   }
@@ -563,7 +573,7 @@ export const MCP_TOOLS = [
   {
     name: 'get_download_status',
     description:
-      'Check a task by taskId or a batch by batchId. Only report success when the task status is completed.',
+      'Check a task by taskId or a batch by batchId. Items include measured duration/bitrate verification when available. Only report success when the task status is completed.',
     schema: getDownloadStatusInput,
     handler: getDownloadStatusTool,
   },
