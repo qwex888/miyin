@@ -31,6 +31,7 @@ import {
   resetMcpIdempotencyForTest,
   saveBatchSummary,
   withIdempotency,
+  withIdempotentWrite,
 } from '../server/services/mcpIdempotency'
 
 describe('mcpIdempotency', () => {
@@ -97,6 +98,43 @@ describe('mcpIdempotency', () => {
     ).rejects.toThrow('boom')
     const result = await withIdempotency('req-key-0004', { a: 1 }, async () => ({ ok: true }))
     expect(result).toEqual({ ok: true })
+  })
+
+  it('commits prepared work and the record together', async () => {
+    const result = await withIdempotentWrite(
+      'req-key-0005',
+      { a: 1 },
+      async () => ({ value: 1 }),
+      (prepared) => ({ ok: true, prepared }),
+    )
+    expect(result).toEqual({ ok: true, prepared: { value: 1 } })
+    const again = await withIdempotentWrite(
+      'req-key-0005',
+      { a: 1 },
+      async () => ({ value: 2 }),
+      () => ({ ok: false }),
+    )
+    expect(again).toEqual(result)
+  })
+
+  it('rolls back and records nothing when commit throws', async () => {
+    await expect(
+      withIdempotentWrite(
+        'req-key-0006',
+        { a: 1 },
+        async () => 1,
+        () => {
+          throw new Error('commit failed')
+        },
+      ),
+    ).rejects.toThrow('commit failed')
+    const retry = await withIdempotentWrite(
+      'req-key-0006',
+      { a: 1 },
+      async () => 2,
+      (prepared) => prepared,
+    )
+    expect(retry).toBe(2)
   })
 
   it('rejects malformed keys', async () => {

@@ -34,6 +34,7 @@ function writeRecord(key: string, fingerprint: string, result: unknown) {
        ON CONFLICT(key) DO UPDATE SET fingerprint = excluded.fingerprint, result_json = excluded.result_json`,
     )
     .run(key, fingerprint, JSON.stringify(result), new Date().toISOString())
+  pruneMcpRecords()
 }
 
 function assertSameRequest(record: { fingerprint: string; resultJson: string }, fingerprint: string) {
