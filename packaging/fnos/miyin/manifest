@@ -12,4 +12,4 @@ desktop_uidir=ui
 desktop_applaunchname=miyin.main
 install_dep_apps=nodejs_v22
 ctl_stop=true
-changelog=维护版本更新。
+changelog=添加音源运行时隔离与故障处理机制；新增MCP服务，可让Agent客户端接入搜歌和下载。
