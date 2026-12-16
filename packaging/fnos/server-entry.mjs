@@ -6,7 +6,7 @@
  */
 import { createServer as createHttpServer, request as httpRequest } from 'node:http'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, unlinkSync, chmodSync, mkdirSync, readFileSync, writeFileSync, renameSync, realpathSync, readdirSync, lstatSync, linkSync } from 'node:fs'
+import { existsSync, unlinkSync, chmodSync, mkdirSync, readFileSync, writeFileSync, renameSync, realpathSync, readdirSync, lstatSync, linkSync, readlinkSync } from 'node:fs'
 import { createHmac, randomBytes } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { dirname, join } from 'node:path'
@@ -29,7 +29,7 @@ function processInfo(pid) {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
     const fields = stat.slice(stat.lastIndexOf(') ') + 2).trim().split(/\s+/)
-    return { state: fields[0], pgid: Number(fields[2]), session: Number(fields[3]), start: fields[19] }
+    return { state: fields[0], ppid: Number(fields[1]), pgid: Number(fields[2]), session: Number(fields[3]), start: fields[19] }
   } catch (error) {
     if (error.code === 'ENOENT' || error.code === 'ESRCH') return null
     throw error
@@ -252,8 +252,52 @@ function startProxy(socketPath, port, signal) {
   return proxy
 }
 
+// 0.5.5 的升级脚本曾用 --stop 误启动旧入口。这些实例没有 app.pid，
+// 只识别同一用户、同一安装路径和已被升级替换的工作目录对应的完整父子链。
+function legacyUpgradeProcess(pid) {
+  try {
+    const proc = `/proc/${pid}`
+    if (lstatSync(proc).uid !== process.getuid()) return
+    const info = processInfo(pid)
+    if (!info || readFileSync(`${proc}/cmdline`, 'utf8') !== `node\0${ENTRY}\0--stop\0`) return
+    if (readlinkSync(`${proc}/exe`) !== process.execPath) return
+    const parent = readFileSync(`/proc/${info.ppid}/cmdline`, 'utf8').split('\0')
+    if (parent.length !== 4 || !['bash', '/bin/bash'].includes(parent[0])
+      || !parent[1].endsWith('/appcenter-downloads/miyin-0.5.5-tpk/cmd/main') || parent[2] !== 'stop') return
+    const children = readFileSync(`${proc}/task/${pid}/children`, 'utf8').trim()
+    if (!/^\d+$/.test(children)) return
+    const child = Number(children)
+    if (processInfo(child)?.ppid !== pid || processEntry(child) !== NITRO_ENTRY
+      || readlinkSync(`/proc/${child}/cwd`) !== `${__dirname} (deleted)`) return
+    return { pid, start: info.start, child }
+  } catch (error) {
+    if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) throw error
+  }
+}
+
+async function retireLegacyUpgrades() {
+  if (process.platform !== 'linux' || !STATE_FILE || existsSync(STATE_FILE) || existsSync(SOCKET_PATH)) return
+  const retiring = []
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue
+    const legacy = legacyUpgradeProcess(Number(name))
+    if (!legacy || processInfo(legacy.pid)?.start !== legacy.start) continue
+    try {
+      process.kill(legacy.pid, 'SIGTERM')
+      retiring.push(legacy.pid, legacy.child)
+      console.log(`[miyin] 正在回收 0.5.5 升级遗留实例 ${legacy.pid}`)
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error
+    }
+  }
+  if (retiring.length && !await waitUntil(() => !retiring.some(running), GRACE_MS)) {
+    throw new Error('等待旧版升级遗留实例退出超时')
+  }
+}
+
 async function supervise() {
   if (!existsSync(SERVER_ENTRY)) throw new Error(`缺少 ${SERVER_ENTRY}，请先构建应用`)
+  await retireLegacyUpgrades()
   const instanceId = randomBytes(16).toString('hex')
   const abort = new AbortController()
   let proxy

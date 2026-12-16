@@ -1,9 +1,4 @@
 #!/bin/bash
-### 升级前调用：停止旧进程，避免覆盖运行中文件。
-
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-if [ -x "$SCRIPT_DIR/main" ]; then
-  "$SCRIPT_DIR/main" stop || true
-fi
+# 应用中心已用旧版脚本停服。此时安装目录仍是旧版，不能再用新包的 main 控制它。
 
 exit 0

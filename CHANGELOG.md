@@ -12,6 +12,16 @@
 
 ## [Unreleased]
 
+## [0.5.7] - 2026-12-16
+
+### Fixed
+
+- 修复飞牛升级失败后旧进程占用端口导致启动超时的问题。
+
+## [0.5.6] - 2026-12-15
+
+- 添加音源运行时隔离与故障处理机制；新增MCP服务，可让Agent客户端接入搜歌和下载；修复商店安装更新卡住进度的问题。
+
 ## [0.5.5] - 2026-12-11
 
 ### Changed
@@ -358,7 +368,9 @@
 
 - 一期 MVP：鉴权、音源管理、平台搜索、试听、下载队列、歌单导入、Docker 与 FPK 骨架
 
-[Unreleased]: https://github.com/qwex888/miyin/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/qwex888/miyin/compare/v0.5.7...HEAD
+[0.5.7]: https://github.com/qwex888/miyin/compare/v0.5.6...v0.5.7
+[0.5.6]: https://github.com/qwex888/miyin/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/qwex888/miyin/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/qwex888/miyin/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/qwex888/miyin/compare/v0.5.2...v0.5.3

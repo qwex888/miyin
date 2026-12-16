@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -127,6 +127,18 @@ afterEach(async () => {
 })
 
 describe.skipIf(process.platform === 'win32')('fnOS supervisor 生命周期', () => {
+  it('应用中心停服后，升级前钩子直接返回且不再调用 main', () => {
+    const dir = mkdtempSync('/tmp/miyin-fnos-upgrade-')
+    try {
+      copyFileSync(join(root, 'packaging/fnos/miyin/cmd/upgrade_init'), join(dir, 'upgrade_init'))
+      writeFileSync(join(dir, 'main'), '#!/bin/sh\necho "$1" > main-called\n', { mode: 0o755 })
+      execFileSync('bash', ['upgrade_init'], { cwd: dir, timeout: 3000 })
+      expect(existsSync(join(dir, 'main-called'))).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('第二个启动失败不能覆盖或删除正在运行实例的身份文件', async () => {
     const f = await fixture()
     const first = f.launch()
@@ -291,6 +303,39 @@ describe.skipIf(process.platform === 'win32')('fnOS supervisor 生命周期', ()
 })
 
 describe.skipIf(process.platform !== 'linux')('fnOS shell 的 Linux 身份回收', () => {
+  it('升级后启动会回收 0.5.5 停服脚本误拉起的旧服务', async () => {
+    const f = await fixture()
+    const legacy = join(f.dir, 'appcenter-downloads/miyin-0.5.5-tpk/cmd')
+    mkdirSync(legacy, { recursive: true })
+    writeFileSync(join(legacy, 'main'), 'node "$TRIM_APPDEST/server/start.mjs" --stop\nexit $?\n')
+    const entry = join(f.server, 'start.mjs')
+    const nitro = join(f.server, '.output/server/index.mjs')
+    const currentEntry = readFileSync(entry)
+    const currentNitro = readFileSync(nitro)
+    writeFileSync(entry, `
+import { spawn } from 'node:child_process'
+const child = spawn(process.execPath, [process.env.TRIM_APPDEST + '/server/.output/server/index.mjs'], { cwd: process.env.TRIM_APPDEST + '/server' })
+process.on('SIGTERM', () => child.kill('SIGTERM'))
+child.on('exit', () => process.exit(0))
+`)
+    writeFileSync(nitro, `
+import { createServer } from 'node:http'
+import { writeFileSync } from 'node:fs'
+createServer().listen(Number(process.env.PORT), '127.0.0.1', () => writeFileSync(process.env.FIXTURE_NITRO, String(process.pid)))
+`)
+    const oldShell = f.launch('bash', [join(legacy, 'main'), 'stop'])
+    await until(() => existsSync(f.env.FIXTURE_NITRO), '旧服务未监听')
+    const oldPid = Number(readFileSync(f.env.FIXTURE_NITRO, 'utf8'))
+    rmSync(f.server, { recursive: true })
+    mkdirSync(join(f.server, '.output/server'), { recursive: true })
+    writeFileSync(entry, currentEntry)
+    writeFileSync(nitro, currentNitro)
+    expect(await f.shell('start')).toBe(0)
+    await until(() => oldShell.exitCode !== null, '旧停服脚本未退出')
+    expect(alive(oldPid)).toBe(false)
+    expect(await f.shell('stop')).toBe(0)
+  })
+
   it('绑定前 supervisor 被强杀时，外层停止不得删除未知 socket 占用', async () => {
     const f = await fixture('delayed-listen')
     writeFileSync(f.socket, '无关占用')

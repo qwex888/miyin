@@ -1,6 +1,6 @@
 {
   "name": "miyin",
-  "version": "0.5.5",
+  "version": "0.5.7",
   "type": "module",
   "private": true,
   "scripts": {
