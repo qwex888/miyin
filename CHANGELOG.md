@@ -369,8 +369,7 @@
 - 一期 MVP：鉴权、音源管理、平台搜索、试听、下载队列、歌单导入、Docker 与 FPK 骨架
 
 [Unreleased]: https://github.com/qwex888/miyin/compare/v0.5.7...HEAD
-[0.5.7]: https://github.com/qwex888/miyin/compare/v0.5.6...v0.5.7
-[0.5.6]: https://github.com/qwex888/miyin/compare/v0.5.5...v0.5.6
+[0.5.7]: https://github.com/qwex888/miyin/compare/v0.5.5...v0.5.7
 [0.5.5]: https://github.com/qwex888/miyin/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/qwex888/miyin/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/qwex888/miyin/compare/v0.5.2...v0.5.3
