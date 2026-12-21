@@ -1,5 +1,6 @@
 import { downloadEvents, listTasks } from '~~/server/services/downloadQueue'
 import { createSseWriter } from '~~/server/utils/sseWriter'
+import { elapsedMs, perfLog } from '~~/server/utils/perfLog'
 
 export default defineEventHandler(async (event) => {
   setHeader(event, 'Content-Type', 'text/event-stream; charset=utf-8')
@@ -20,7 +21,15 @@ export default defineEventHandler(async (event) => {
     },
   })
 
-  const onTask = (task: unknown) => sse.send('task', task)
+  // B5 打点：SSE 快照体积与逐帧发送耗时（慢帧或每 50 帧记一条，避免刷日志）
+  let sentFrames = 0
+  const onTask = (task: unknown) => {
+    const frameStartedAt = Date.now()
+    sse.send('task', task)
+    sentFrames++
+    const ms = elapsedMs(frameStartedAt)
+    if (ms > 200 || sentFrames % 50 === 0) perfLog('sse.frame', { frames: sentFrames, ms, slow: ms > 200 ? 1 : 0 })
+  }
 
   function cleanup() {
     if (cleaned) return
@@ -31,7 +40,14 @@ export default defineEventHandler(async (event) => {
     downloadEvents.off('task', onTask)
   }
 
-  sse.send('snapshot', { items: listTasks() })
+  const snapshotStartedAt = Date.now()
+  const snapshot = { items: listTasks() }
+  sse.send('snapshot', snapshot)
+  perfLog('sse.snapshot', {
+    rows: snapshot.items.length,
+    bytes: Buffer.byteLength(JSON.stringify(snapshot), 'utf8'),
+    ms: elapsedMs(snapshotStartedAt),
+  })
   downloadEvents.on('task', onTask)
 
   heartbeat = setInterval(() => {

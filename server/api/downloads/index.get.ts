@@ -1,10 +1,12 @@
 import { listTasks, getTaskStats } from '~~/server/services/downloadQueue'
+import { elapsedMs, perfLog } from '~~/server/utils/perfLog'
 
 function str(v: unknown) {
   return typeof v === 'string' && v.trim() ? v.trim() : undefined
 }
 
 export default defineEventHandler((event) => {
+  const startedAt = Date.now()
   const query = getQuery(event)
   const tab = typeof query.tab === 'string' && ['running', 'completed', 'failed'].includes(query.tab)
     ? (query.tab as 'running' | 'completed' | 'failed')
@@ -57,6 +59,13 @@ export default defineEventHandler((event) => {
     } else if (status) {
       total = (stats as Record<string, number>)[status] || 0
     }
+    perfLog('downloads.list', {
+      ms: elapsedMs(startedAt),
+      rows: items.length,
+      total,
+      paged: 1,
+      scope: scopeAll ? 'all' : tab || status || '',
+    })
     return {
       items,
       page,
@@ -72,5 +81,11 @@ export default defineEventHandler((event) => {
     }
   }
 
+  perfLog('downloads.list', {
+    ms: elapsedMs(startedAt),
+    rows: items.length,
+    paged: 0,
+    scope: scopeAll ? 'all' : tab || status || '',
+  })
   return { items }
 })

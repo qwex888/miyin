@@ -6,8 +6,9 @@
 #   MIYIN_VERSION   覆盖 manifest.version（如 0.2.0）
 #   REQUIRE_FNPACK  设为 1 时缺少 fnpack 且自动下载失败则报错（CI 用）
 #   FNPACK_BIN      指定 fnpack 二进制路径（默认依次找 PATH、tools/fnpack）
-#   FNPACK_VERSION  自动下载的 fnpack 版本（默认 1.2.3，见 scripts/download-fnpack.mjs）
+#   FNPACK_VERSION  自动下载的 fnpack 版本（默认 1.3.4，见 scripts/download-fnpack.mjs）
 #   FPK_OUT         额外输出 .fpk 路径（dist/miyin-v<version>.fpk 总会生成）
+#   SIGN_WITH_DEVELOPER_CERT  设为 1 时要求使用本机已导入的飞牛开发者证书签名并校验产物
 # 参考：https://developer.fnnas.com/docs/examples/native/
 set -euo pipefail
 
@@ -17,6 +18,7 @@ SERVER_DIR="$PACK_DIR/app/server"
 ENTRY_SRC="$ROOT/packaging/fnos/server-entry.mjs"
 BSQL_VER="13.0.3"
 REQUIRE_FNPACK="${REQUIRE_FNPACK:-0}"
+SIGN_WITH_DEVELOPER_CERT="${SIGN_WITH_DEVELOPER_CERT:-0}"
 
 cd "$ROOT"
 
@@ -198,15 +200,59 @@ if [ -z "$FNPACK_RESOLVED" ]; then
   exit 0
 fi
 
-(
-  cd "$PACK_DIR"
-  "$FNPACK_RESOLVED" build
-)
+CERT_STATUS=""
+CERT_STATUS="$("$FNPACK_RESOLVED" cert status 2>/dev/null || true)"
+FNPACK_CERT_READY=0
+if printf '%s\n' "$CERT_STATUS" | grep -q "Developer certificate is ready"; then
+  FNPACK_CERT_READY=1
+fi
 
-FPK_SRC="$(find "$PACK_DIR" "$ROOT" -maxdepth 2 -name 'miyin.fpk' -type f 2>/dev/null | head -n 1 || true)"
-if [ -z "$FPK_SRC" ]; then
-  echo "ERROR: 未找到 miyin.fpk"
+if [ "$SIGN_WITH_DEVELOPER_CERT" = "1" ]; then
+  echo "==> 检查飞牛开发者证书"
+  if [ "$FNPACK_CERT_READY" != "1" ]; then
+    echo "ERROR: 未找到本机飞牛开发者证书（需 fnpack >= 1.3.3，当前官方版本 1.3.4）。请先执行:" >&2
+    echo "  fnpack cert import -key ./developer.key -crt ./developer.crt" >&2
+    exit 1
+  fi
+  printf '%s\n' "$CERT_STATUS" | sed -n 's/^  CN: /    /p' || true
+fi
+
+# fnpack 1.3.3+ 默认必须签名；CI/未配置证书的环境显式 --nosign 生成分布式手动安装包
+# 先清掉旧产物并用外部时间戳校验本次构建确实刷新了 miyin.fpk，避免静默复制上一次的旧包。
+rm -f "$PACK_DIR/miyin.fpk"
+FPK_SRC="$PACK_DIR/miyin.fpk"
+FPK_STAMP="$(mktemp "${TMPDIR:-/tmp}/miyin-fpk-stamp.XXXXXX")"
+trap 'rm -f "$FPK_STAMP"' EXIT
+if [ "$FNPACK_CERT_READY" = "1" ]; then
+  (
+    cd "$PACK_DIR"
+    "$FNPACK_RESOLVED" build
+  )
+else
+  echo "WARN: 未配置飞牛开发者证书，使用 --nosign 生成无签名包（仅限本地调试/GitHub 手动安装，不能上传飞牛开发者后台）"
+  (
+    cd "$PACK_DIR"
+    "$FNPACK_RESOLVED" build --nosign
+  )
+fi
+
+if [ ! -f "$FPK_SRC" ]; then
+  echo "ERROR: 本次构建未生成 $FPK_SRC" >&2
   exit 1
+fi
+if [ ! "$FPK_SRC" -nt "$FPK_STAMP" ]; then
+  echo "ERROR: $FPK_SRC 不是本次构建的新产物（疑似旧包），已中止" >&2
+  exit 1
+fi
+rm -f "$FPK_STAMP"
+
+if [ "$SIGN_WITH_DEVELOPER_CERT" = "1" ]; then
+  if ! tar -tzf "$FPK_SRC" | grep -q '^META-INF/developer.crt$' \
+    || ! tar -tzf "$FPK_SRC" | grep -q '^META-INF/signature.json$'; then
+    echo "ERROR: FPK 未包含开发者签名（META-INF/developer.crt 或 signature.json 缺失），无法上传飞牛后台" >&2
+    exit 1
+  fi
+  echo "==> 已使用本机开发者证书签名并校验通过（上传飞牛开发者后台用）"
 fi
 
 if [ -n "${FPK_OUT:-}" ]; then

@@ -16,6 +16,18 @@ export type FnOsDirAuthStatus = {
   authorized: boolean
   needsAuth: boolean
   reason?: string
+  /** 诊断字段：不包含凭据本身，仅用于区分「凭据缺失」与「开放 API 调用失败」 */
+  runtimeSource?: 'fnos' | 'non-fnos'
+  hasToken?: boolean
+}
+
+let warnedMissingToken = false
+function warnMissingTokenOnce() {
+  if (warnedMissingToken) return
+  warnedMissingToken = true
+  console.warn(
+    '[fnos] 未获取到 TRIM_API_TOKEN，无法调用飞牛开放 API 查询共享目录授权；请从应用中心重启应用后重试，或在系统应用设置中手动授权目录',
+  )
 }
 
 function envAccessiblePaths(): string[] {
@@ -38,10 +50,14 @@ export async function getFnOsDirAuthStatus(): Promise<FnOsDirAuthStatus> {
       authorized: true,
       needsAuth: false,
       reason: 'non-fnos',
+      runtimeSource: 'non-fnos',
+      hasToken: false,
     }
   }
 
-  if (!canCallFnOsOpenApi()) {
+  const hasToken = canCallFnOsOpenApi()
+  if (!hasToken) {
+    warnMissingTokenOnce()
     const fallback = envAccessiblePaths()
     const authorized = downloadMode === 'default' || pathCoveredByRoots(downloadDir, fallback)
     return {
@@ -52,6 +68,8 @@ export async function getFnOsDirAuthStatus(): Promise<FnOsDirAuthStatus> {
       authorized,
       needsAuth: downloadMode === 'custom' && !authorized,
       reason: 'missing-api-token',
+      runtimeSource: 'fnos',
+      hasToken: false,
     }
   }
 
@@ -66,6 +84,8 @@ export async function getFnOsDirAuthStatus(): Promise<FnOsDirAuthStatus> {
       paths: merged,
       authorized,
       needsAuth: downloadMode === 'custom' && !authorized,
+      runtimeSource: 'fnos',
+      hasToken: true,
     }
   } catch (e: any) {
     const fallback = envAccessiblePaths()
@@ -78,6 +98,8 @@ export async function getFnOsDirAuthStatus(): Promise<FnOsDirAuthStatus> {
       authorized,
       needsAuth: downloadMode === 'custom' && !authorized,
       reason: e?.statusMessage || e?.message || 'open-api-error',
+      runtimeSource: 'fnos',
+      hasToken: true,
     }
   }
 }

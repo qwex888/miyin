@@ -64,7 +64,9 @@ packaging/fnos/
 2. 安装官方 `fnpack`，执行本脚本打出 **x86+ARM 胖包** `.fpk`
 3. 上传到 GitHub Release（如 `miyin-v0.2.0.fpk`）
 
-本地无 `fnpack` 时脚本会自动下载官方 CLI 到 `tools/fnpack`（等价于 `pnpm download:fnpack`）；也可用 `FNPACK_BIN` 指定已有二进制。CI 设置 `REQUIRE_FNPACK=1` 在下载失败时强制报错。产物除 `packaging/fnos/miyin/miyin.fpk` 外，还会复制一份到 `dist/miyin-v<version>.fpk`。
+本地无 `fnpack` 时脚本会自动下载官方 CLI 到 `tools/fnpack`（默认 1.3.4，等价于 `pnpm download:fnpack`）；也可用 `FNPACK_BIN` 指定已有二进制。CI 设置 `REQUIRE_FNPACK=1` 在下载失败时强制报错。产物除 `packaging/fnos/miyin/miyin.fpk` 外，还会复制一份到 `dist/miyin-v<version>.fpk`。
+
+`fnpack` 1.3.3+ 默认要求开发者证书签名，未配置证书时脚本用 `--nosign` 生成手动安装/调试包；上传飞牛开发者后台请使用 `SIGN_WITH_DEVELOPER_CERT=1`（`pnpm build:fpk:signed` 单独执行，或 `pnpm release` 在 commit/tag/push 之前自动执行），脚本会校验包内 `META-INF/developer.crt` 与 `signature.json`。
 
 ```bash
 MIYIN_VERSION=0.2.0 REQUIRE_FNPACK=1 ./packaging/fnos/scripts/build-fpk.sh

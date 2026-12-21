@@ -9,6 +9,7 @@ import {
   trackMatchesKeyword,
 } from '#shared/searchPagination'
 import { listEnabledOkSources } from '~~/server/services/sourceRegistry'
+import { elapsedMs, perfLog } from '~~/server/utils/perfLog'
 
 export default defineEventHandler(async (event) => {
   const body = await readBody<{
@@ -17,6 +18,7 @@ export default defineEventHandler(async (event) => {
     page?: number
     type?: 'song' | 'album'
   }>(event)
+  const startedAt = Date.now()
   const platform = body?.platform || 'wy'
   const keyword = body?.keyword || ''
   const page = body?.page || 1
@@ -34,6 +36,14 @@ export default defineEventHandler(async (event) => {
   if (type === 'album') {
     const items = await searchAlbums(platform, keyword, page)
     const sources = listEnabledOkSources(platform)
+    perfLog('search', {
+      platform,
+      type,
+      ms: elapsedMs(startedAt),
+      items: items.length,
+      filtered: 0,
+      sources: sources.length,
+    })
     return {
       type,
       platform,
@@ -62,6 +72,15 @@ export default defineEventHandler(async (event) => {
   const items = guardEnabled ? raw.filter((t) => trackMatchesKeyword(t, tokens)) : raw
   const hasMore = fallback ? false : searchPageHasMore(raw.length, SEARCH_PAGE_SIZE)
 
+  perfLog('search', {
+    platform,
+    type,
+    ms: elapsedMs(startedAt),
+    items: items.length,
+    filtered: raw.length - items.length,
+    sources: sources.length,
+    fallback: fallback ? 1 : 0,
+  })
   return {
     type,
     platform,

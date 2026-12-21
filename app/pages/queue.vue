@@ -3,6 +3,7 @@ import type { SwitchSourceOption } from '~/composables/useSwitchSourcePreference
 import { matchesTrackKeyword } from '#shared/trackKey'
 import { PLAYLIST_PLATFORM_ORDER } from '#shared/platforms'
 import { QUALITY_LADDER } from '#shared/quality'
+import { describeDownloadFailure, suggestLowerQuality } from '#shared/downloadFailure'
 
 type Task = {
   id: string
@@ -15,6 +16,7 @@ type Task = {
   status: string
   progress: number
   error: string | null
+  error_code?: string | null
   attempts: number
   file_path: string | null
   lyric_path: string | null
@@ -771,6 +773,66 @@ async function switchSource(t: Task) {
   await openSwitchForTask(t)
 }
 
+/** 失败卡片展示文案：有分类用短文案，未知分类回退原始 error */
+function errorSummary(t: Task): string {
+  return describeDownloadFailure(t.error_code, t.error) || '下载失败'
+}
+
+type FailureAction = { label: string; run: () => void } | null
+
+/** 按失败分类给出下一步动作（与表格 actions 复用同一批接口） */
+function failureAction(t: Task): FailureAction {
+  if (t.status !== 'failed' || !t.error_code) return null
+  switch (t.error_code) {
+    case 'no_source':
+      return { label: '去导入音源', run: () => { void navigateTo('/sources') } }
+    case 'preview_only':
+    case 'invalid_content':
+    case 'duration_mismatch':
+      return { label: '换源重试', run: () => { void switchSource(t) } }
+    case 'quality_too_low': {
+      const lower = suggestLowerQuality(t.quality)
+      if (!lower) return { label: '重试', run: () => { void retry(t) } }
+      return { label: `按 ${qualityLabel(lower)} 重试`, run: () => { void retryWithQuality(t, lower) } }
+    }
+    case 'upstream_failed':
+    case 'network':
+      return { label: '重试', run: () => { void retry(t) } }
+    case 'permission':
+      return { label: '去设置', run: () => { void navigateTo('/settings') } }
+    default:
+      return null
+  }
+}
+
+/** 按任务 id 缓存失败动作，避免模板每次渲染对同一任务重复构建对象 */
+const failureActions = computed(() => {
+  const map = new Map<string, NonNullable<FailureAction>>()
+  for (const t of items.value) {
+    const action = failureAction(t)
+    if (action) map.set(t.id, action)
+  }
+  return map
+})
+
+function runFailureAction(t: Task) {
+  failureActions.value.get(t.id)?.run()
+}
+
+async function retryWithQuality(t: Task, quality: string) {
+  try {
+    const res = await $fetch<{ quality: string }>(`/api/downloads/${t.id}/switch-quality`, {
+      method: 'POST',
+      body: { quality },
+    })
+    await loadTabItems({ silent: true })
+    notifyChanged()
+    toast.success(`已切换至音质「${qualityLabel(res.quality)}」并重试`)
+  } catch (e: unknown) {
+    toast.error(apiErrorMessage(e, '换音质失败'))
+  }
+}
+
 function openQualityForTask(t: Task) {
   qualityPending = { mode: 'one', task: t }
   qualityCurrent.value = t.quality
@@ -1289,7 +1351,7 @@ useRegisterPageRefresh(async () => {
                 <span class="progress-num">{{ progressPct(t) }}%</span>
               </div>
 
-              <p v-if="t.error" class="task-err" :title="t.error">{{ t.error }}</p>
+              <p v-if="t.error" class="task-err" :title="t.error">{{ errorSummary(t) }}</p>
               <p v-else-if="t.file_path" class="task-path" :title="t.file_path">{{ t.file_path }}</p>
             </div>
 
@@ -1309,6 +1371,15 @@ useRegisterPageRefresh(async () => {
                 @click="deleteOne(t)"
               >
                 删除
+              </button>
+              <button
+                v-if="failureActions.get(t.id)"
+                class="btn btn-sm"
+                type="button"
+                :disabled="loading"
+                @click="runFailureAction(t)"
+              >
+                {{ failureActions.get(t.id)?.label }}
               </button>
               <button
                 v-if="t.status === 'failed' || t.status === 'cancelled'"

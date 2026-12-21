@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
+import { createServer as createNetServer } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -134,6 +135,48 @@ describe.skipIf(process.platform === 'win32')('fnOS supervisor 生命周期', ()
       writeFileSync(join(dir, 'main'), '#!/bin/sh\necho "$1" > main-called\n', { mode: 0o755 })
       execFileSync('bash', ['upgrade_init'], { cwd: dir, timeout: 3000 })
       expect(existsSync(join(dir, 'main-called'))).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('保留数据重装时空白向导不清空已有 AUTH_TOKEN，全新安装仍可开放模式', () => {
+    const dir = mkdtempSync('/tmp/miyin-fnos-cfg-')
+    try {
+      const etc = join(dir, 'etc')
+      const varDir = join(dir, 'var')
+      const cmd = join(dir, 'cmd')
+      mkdirSync(etc)
+      mkdirSync(varDir)
+      mkdirSync(cmd)
+      writeFileSync(join(cmd, 'lib_config.sh'), readFileSync(join(root, 'packaging/fnos/miyin/cmd/lib_config.sh')))
+      writeFileSync(join(cmd, 'install_callback'), readFileSync(join(root, 'packaging/fnos/miyin/cmd/install_callback')))
+      const cfg = join(etc, 'miyin.env')
+      const env = {
+        ...process.env,
+        TRIM_PKGETC: etc,
+        TRIM_PKGVAR: varDir,
+        TRIM_TEMP_LOGFILE: join(dir, 'error.log'),
+        wizard_auth_token: '',
+        wizard_download_mode: 'default',
+        wizard_download_dir: '',
+      }
+      execFileSync('bash', [join(cmd, 'install_callback')], { env })
+      const fresh = readFileSync(cfg, 'utf8')
+      expect(fresh).toContain("AUTH_TOKEN=''\n")
+      const secret = fresh.match(/^SESSION_SECRET='(.+)'$/m)![1]
+
+      writeFileSync(cfg, fresh.replace("AUTH_TOKEN=''\n", "AUTH_TOKEN='p@ssw0rd-ok'\n"))
+      execFileSync('bash', [join(cmd, 'install_callback')], { env })
+      const reinstalled = readFileSync(cfg, 'utf8')
+      expect(reinstalled).toContain("AUTH_TOKEN='p@ssw0rd-ok'\n")
+      expect(reinstalled).toContain(`SESSION_SECRET='${secret}'\n`)
+      expect(readFileSync(join(varDir, 'app.log'), 'utf8')).toContain('保留已有 AUTH_TOKEN')
+
+      expect(() => execFileSync('bash', [join(cmd, 'install_callback')], {
+        env: { ...env, wizard_auth_token: '123' },
+        stdio: 'pipe',
+      })).toThrow()
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -303,9 +346,9 @@ describe.skipIf(process.platform === 'win32')('fnOS supervisor 生命周期', ()
 })
 
 describe.skipIf(process.platform !== 'linux')('fnOS shell 的 Linux 身份回收', () => {
-  it('升级后启动会回收 0.5.5 停服脚本误拉起的旧服务', async () => {
+  it.each(['0.5.5', '0.5.6', '0.5.8'])('升级后启动会回收 %s 停服脚本误拉起的旧服务', async (version) => {
     const f = await fixture()
-    const legacy = join(f.dir, 'appcenter-downloads/miyin-0.5.5-tpk/cmd')
+    const legacy = join(f.dir, `appcenter-downloads/miyin-${version}-tpk/cmd`)
     mkdirSync(legacy, { recursive: true })
     writeFileSync(join(legacy, 'main'), 'node "$TRIM_APPDEST/server/start.mjs" --stop\nexit $?\n')
     const entry = join(f.server, 'start.mjs')
@@ -346,6 +389,101 @@ createServer().listen(Number(process.env.PORT), '127.0.0.1', () => writeFileSync
     expect(await f.shell('stop')).toBe(0)
     expect(readFileSync(f.socket, 'utf8')).toBe('无关占用')
     expect(existsSync(f.state)).toBe(false)
+  })
+
+  it('重启后残留的上次启动状态与套接字可被清理并重新启动', async () => {
+    const f = await fixture()
+    const supervisor = f.launch()
+    const { nitro, descendant } = await f.ready()
+    for (const pid of [descendant, nitro, supervisor.pid!]) {
+      try { process.kill(pid, 'SIGKILL') } catch { /* 已退出 */ }
+    }
+    await until(() => ![supervisor.pid, nitro, descendant].some(alive), '旧实例未退出')
+    expect(existsSync(f.socket)).toBe(true)
+    const old = readFileSync(f.state, 'utf8')
+    const oldInstance = old.match(/^instanceId=(.+)$/m)![1]
+    writeFileSync(f.state, old.replace(/^bootId=.*$/m, 'bootId=00000000-0000-0000-0000-000000000000'))
+    expect(await f.shell('status')).toBe(3)
+    expect(await f.shell('start')).toBe(0)
+    expect(readFileSync(f.state, 'utf8')).not.toContain(`instanceId=${oldInstance}`)
+    expect(await f.shell('status')).toBe(0)
+    expect(await f.shell('stop')).toBe(0)
+  })
+
+  it('重启后清理过期状态时保留非套接字的未知占用', async () => {
+    const f = await fixture()
+    const supervisor = f.launch()
+    const { nitro, descendant } = await f.ready()
+    for (const pid of [descendant, nitro, supervisor.pid!]) {
+      try { process.kill(pid, 'SIGKILL') } catch { /* 已退出 */ }
+    }
+    await until(() => ![supervisor.pid, nitro, descendant].some(alive), '旧实例未退出')
+    unlinkSync(f.socket)
+    writeFileSync(f.socket, '未知占用')
+    const old = readFileSync(f.state, 'utf8')
+    writeFileSync(f.state, old.replace(/^bootId=.*$/m, 'bootId=00000000-0000-0000-0000-000000000000'))
+    expect(await f.shell('start')).not.toBe(0)
+    expect(readFileSync(f.socket, 'utf8')).toBe('未知占用')
+  })
+
+  it('0.5.4 及更早遗留的失效单行 PID 与套接字可被清理并启动', async () => {
+    const f = await fixture()
+    const supervisor = f.launch()
+    const { nitro, descendant } = await f.ready()
+    for (const pid of [descendant, nitro, supervisor.pid!]) {
+      try { process.kill(pid, 'SIGKILL') } catch { /* 已退出 */ }
+    }
+    await until(() => ![supervisor.pid, nitro, descendant].some(alive), '旧实例未退出')
+    expect(existsSync(f.socket)).toBe(true)
+    writeFileSync(f.state, '999999\n')
+    expect(await f.shell('start')).toBe(0)
+    expect(await f.shell('status')).toBe(0)
+    expect(await f.shell('stop')).toBe(0)
+  })
+
+  it('无状态文件时残留的失效套接字不会阻断启动', async () => {
+    const f = await fixture()
+    const supervisor = f.launch()
+    const { nitro, descendant } = await f.ready()
+    for (const pid of [descendant, nitro, supervisor.pid!]) {
+      try { process.kill(pid, 'SIGKILL') } catch { /* 已退出 */ }
+    }
+    await until(() => ![supervisor.pid, nitro, descendant].some(alive), '旧实例未退出')
+    rmSync(f.state)
+    expect(existsSync(f.socket)).toBe(true)
+    expect(await f.shell('start')).toBe(0)
+    expect(await f.shell('status')).toBe(0)
+    expect(await f.shell('stop')).toBe(0)
+  })
+
+  it('无状态文件但残留本应用 Nitro 占用端口时可回收后启动', async () => {
+    const f = await fixture()
+    const supervisor = f.launch()
+    const { nitro, descendant } = await f.ready()
+    supervisor.kill('SIGKILL')
+    await until(() => supervisor.signalCode !== null, 'supervisor 未退出')
+    rmSync(f.state)
+    expect(alive(nitro)).toBe(true)
+    expect(await f.shell('start')).toBe(0)
+    await until(() => !alive(nitro) && !alive(descendant), '残留 Nitro 未被回收')
+    expect(await f.shell('status')).toBe(0)
+    expect(await f.shell('stop')).toBe(0)
+  })
+
+  it('仍有监听者的套接字不得被抢占或删除', async () => {
+    const f = await fixture()
+    const holder = createNetServer()
+    await new Promise<void>((resolve, reject) => {
+      holder.once('error', reject)
+      holder.listen(f.socket, resolve)
+    })
+    try {
+      expect(await f.shell('start')).not.toBe(0)
+      expect(holder.listening).toBe(true)
+      expect(existsSync(f.socket)).toBe(true)
+    } finally {
+      await new Promise<void>((resolve) => holder.close(() => resolve()))
+    }
   })
 
   it('正常停止也先核验组内成员身份，发现未知成员时拒绝杀组', async () => {

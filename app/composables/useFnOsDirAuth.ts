@@ -1,4 +1,6 @@
 import type { AppAuthResult, TrimApp } from '@trimjs/web-app'
+import { createSdkLoader, type TrimAppLike } from '~/utils/fnosSdkLoader'
+import { checkAuthResultState } from '~/utils/fnosAuthMessage'
 
 export type FnOsDirAuthStatus = {
   supported: boolean
@@ -17,14 +19,22 @@ const AUTH_STATE_KEY = 'miyin:fnos-auth-state'
 const SDK_READY_TIMEOUT_MS = 15_000
 const SDK_AUTH_TIMEOUT_MS = 120_000
 const SDK_OPEN_AUTH_TIMEOUT_MS = 20_000
-
-let sdkSingleton: TrimApp | null = null
+const MISSING_TOKEN_MESSAGE =
+  '未获取到飞牛授权凭据，请从应用中心重启应用后重试，或到系统应用设置中手动授权目录'
 
 /** @trimjs/web-app 在模块求值时读 window，禁止 SSR 静态导入 */
 async function loadTrimApp() {
   const mod = await import('@trimjs/web-app')
   return mod.TrimApp
 }
+
+const sdkLoader = createSdkLoader<TrimApp & TrimAppLike>({
+  timeoutMs: SDK_READY_TIMEOUT_MS,
+  loadCtor: async () => {
+    const TrimAppCtor = await loadTrimApp()
+    return TrimAppCtor as unknown as new (options?: { debug?: boolean }) => TrimApp & TrimAppLike
+  },
+})
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -46,12 +56,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 
 async function getSdk() {
   if (!import.meta.client) return null
-  if (!sdkSingleton) {
-    const TrimAppCtor = await loadTrimApp()
-    sdkSingleton = new TrimAppCtor({ debug: false })
-  }
-  await withTimeout(Promise.resolve(sdkSingleton.ready()), SDK_READY_TIMEOUT_MS, '飞牛 SDK 初始化')
-  return sdkSingleton
+  return await sdkLoader.get()
 }
 
 function createAuthState() {
@@ -82,7 +87,8 @@ function clearAuthState() {
 
 function callbackRedirectUri() {
   const base = (useRuntimeConfig().app.baseURL || '/').replace(/\/?$/, '/')
-  return `${window.location.origin}${base}fnos-auth-callback`
+  // 官方建议使用同域路径（/app/{appname}/...），便于回调页 postMessage 同源校验
+  return `${base}fnos-auth-callback`
 }
 
 function readDismissedFlag() {
@@ -101,16 +107,7 @@ function readDismissedFlag() {
 /** 退出登录：释放 SDK 单例与授权临时态 */
 export function resetFnOsClient() {
   clearAuthState()
-  if (sdkSingleton) {
-    try {
-      const anySdk = sdkSingleton as TrimApp & { destroy?: () => void; dispose?: () => void }
-      anySdk.destroy?.()
-      anySdk.dispose?.()
-    } catch {
-      /* ignore */
-    }
-    sdkSingleton = null
-  }
+  sdkLoader.release()
   try {
     const loading = useState('fnos-dir-auth-loading', () => false)
     const sdkReady = useState('fnos-dir-auth-sdk', () => false)
@@ -126,11 +123,16 @@ export function resetFnOsClient() {
 function notifyAuthReason(toast: ReturnType<typeof useToast>, reason?: string) {
   if (!reason || reason === 'non-fnos') return
   if (reason === 'missing-api-token') {
-    toast.warning('缺少 TRIM_API_TOKEN，无法调用飞牛开放 API 查询授权')
+    toast.warning(MISSING_TOKEN_MESSAGE)
     return
   }
   if (reason === 'fetch-failed') {
     toast.error('获取飞牛授权状态失败')
+    return
+  }
+  // 服务端已按官方错误码翻译为中文指引时直接展示，避免出现「飞牛开放 API：中文」的前缀
+  if (/[\u4e00-\u9fa5]/.test(reason)) {
+    toast.error(reason)
     return
   }
   toast.error(`飞牛开放 API：${reason}`)
@@ -199,7 +201,7 @@ export function useFnOsDirAuth() {
       return sdk
     } catch (e: unknown) {
       sdkReady.value = false
-      if (opts?.notifyError) toast.error(apiErrorMessage(e, '飞牛 JS SDK 初始化失败'))
+      if (opts?.notifyError) toast.error(apiErrorMessage(e, '飞牛 JS SDK 初始化失败，请从应用中心重启应用后重试'))
       return null
     }
   }
@@ -351,7 +353,11 @@ export function useFnOsDirAuth() {
       if (event.data?.type !== AUTH_MSG_TYPE) return
       const result = event.data.result as AppAuthResult | undefined
       const expected = readAuthState()
-      if (expected && result?.state && result.state !== expected) return
+      const verdict = checkAuthResultState(expected, result?.state)
+      if (verdict === 'reject') return
+      if (verdict === 'accept-untracked') {
+        console.warn('[miyin] 授权回调未回传 state，按当前会话发起结果处理')
+      }
       clearAuthState()
       if (result?.status === 'error') {
         toast.error(result.error === 'access_denied' ? '仅管理员可进行此操作' : '授权失败')
@@ -397,6 +403,16 @@ export function useFnOsDirAuth() {
 export async function parseFnOsAuthCallback() {
   if (!import.meta.client) return null
   const TrimAppCtor = await loadTrimApp()
-  const sdk = new TrimAppCtor()
-  return sdk.parseAppAuthCallback(window.location.href)
+  const sdk = new TrimAppCtor() as TrimApp & TrimAppLike
+  try {
+    return sdk.parseAppAuthCallback(window.location.href)
+  } finally {
+    // 回调页用完即弃，释放 SDK 实例，避免残留监听/定时器。
+    try {
+      sdk.destroy?.()
+      sdk.dispose?.()
+    } catch {
+      /* ignore */
+    }
+  }
 }

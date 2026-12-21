@@ -351,7 +351,7 @@ async function onPickAuthorize() {
   try {
     const res = await pickAndAuthorize()
     if (res?.downloadDir) form.downloadDir = res.downloadDir
-    await refreshFnOsAuth({ notifyError: true })
+    await refreshFnOsAuth({ notifyError: false })
   } catch (e: unknown) {
     toast.error(apiErrorMessage(e, '选择授权失败'))
   } finally {
@@ -364,7 +364,7 @@ async function onAuthorizeCurrent() {
   loading.value = true
   try {
     await authorizeCurrentPath(form.downloadDir)
-    await refreshFnOsAuth({ notifyError: true })
+    await refreshFnOsAuth({ notifyError: false })
   } catch (e: unknown) {
     toast.error(apiErrorMessage(e, '授权失败'))
   } finally {

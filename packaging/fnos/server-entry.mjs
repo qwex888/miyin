@@ -5,6 +5,7 @@
  * better-sqlite3@13+ 通过包内 prebuilds/ 按 platform+arch 自动加载（胖包双架构）。
  */
 import { createServer as createHttpServer, request as httpRequest } from 'node:http'
+import { createConnection } from 'node:net'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, unlinkSync, chmodSync, mkdirSync, readFileSync, writeFileSync, renameSync, realpathSync, readdirSync, lstatSync, linkSync, readlinkSync } from 'node:fs'
 import { createHmac, randomBytes } from 'node:crypto'
@@ -88,6 +89,11 @@ function readState() {
   if (!STATE_FILE || !existsSync(STATE_FILE)) return null
   const raw = readFileSync(STATE_FILE, 'utf8')
   const lines = raw.trimEnd().split('\n')
+  // 0.5.4 及更早的 main 只写一行 PID；单行合法 PID 标记为旧格式，交由 control 单独核验。
+  if (lines.length === 1 && /^[1-9]\d*$/.test(lines[0].trim())) {
+    const legacyPid = Number(lines[0].trim())
+    if (Number.isSafeInteger(legacyPid)) return { legacyPid, raw }
+  }
   const state = {}
   for (const line of lines.slice(1)) {
     const at = line.indexOf('=')
@@ -100,7 +106,7 @@ function readState() {
     || !['supervisorPid', 'nitroPid', 'nitroPgid'].every((key) => /^[1-9]\d*$/.test(state[key]) && Number.isSafeInteger(Number(state[key])))
     || state.nitroPid !== state.nitroPgid || !/^[a-f0-9]{32}$/.test(state.instanceId)
     || state.entry !== ENTRY || state.nitroEntry !== NITRO_ENTRY
-    || process.platform !== 'linux' || state.bootId !== bootId()
+    || process.platform !== 'linux' || !/^[a-f0-9-]+$/.test(state.bootId)
     || !/^\d+$/.test(state.supervisorStart) || !/^\d+$/.test(state.nitroStart)
     || !/^[01]$/.test(state.ready) || state.socketPath !== SOCKET_PATH
     || !((state.socketDev === '' && state.socketIno === '') || (/^\d+$/.test(state.socketDev) && /^\d+$/.test(state.socketIno)))) {
@@ -160,9 +166,195 @@ function removeOwnedState(raw, state) {
   return true
 }
 
+// 状态文件写入于上一次启动。重启后记录的进程不可能仍存活，可安全清理；
+// 但若记录的身份仍与本机现存进程吻合（bootId 被篡改或自身不一致），继续拒绝。
+function staleStateFromPreviousBoot(state) {
+  if (state.bootId === bootId()) return false
+  const supervisor = processInfo(Number(state.supervisorPid))
+  if (supervisor && supervisor.start === state.supervisorStart) return false
+  for (const member of groupMembers(Number(state.nitroPgid))) {
+    if (member.start !== state.nitroStart) continue
+    try {
+      if (readFileSync(`/proc/${member.pid}/environ`, 'utf8').split('\0').includes(`MIYIN_INSTANCE_ID=${state.instanceId}`)) return false
+    } catch (error) {
+      if (!['ENOENT', 'ESRCH'].includes(error.code)) throw error
+    }
+  }
+  return true
+}
+
+function readStateText() {
+  if (!STATE_FILE || !existsSync(STATE_FILE)) return ''
+  return readFileSync(STATE_FILE, 'utf8')
+}
+
+// 0.5.4 及更早由 main 在 server 目录执行 `node start.mjs`，app.pid 只写一行 PID。
+// 只有 uid、命令、工作目录均能证明是本应用旧实例时才允许发信号。
+function legacyMiyinProcess(pid) {
+  try {
+    if (lstatSync(`/proc/${pid}`).uid !== process.getuid()) return false
+    const args = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')
+    if (args.length !== 3 || !/(^|\/)node$/.test(args[0]) || args[1] !== 'start.mjs') return false
+    const cwd = readlinkSync(`/proc/${pid}/cwd`)
+    const serverDir = dirname(ENTRY)
+    return cwd === serverDir || cwd === `${serverDir} (deleted)`
+  } catch (error) {
+    if (['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) return false
+    throw error
+  }
+}
+
+async function stopLegacyProcess(pid) {
+  try { process.kill(pid, 'SIGTERM') } catch (error) { if (error.code !== 'ESRCH') throw error }
+  if (!await waitUntil(() => !running(pid), GRACE_MS)) {
+    try { process.kill(pid, 'SIGKILL') } catch (error) { if (error.code !== 'ESRCH') throw error }
+    if (!await waitUntil(() => !running(pid), REAP_MS)) throw new Error('旧版实例尚未退出，保留状态')
+  }
+}
+
+function socketInUse(socketPath) {
+  return new Promise((resolve) => {
+    const connection = createConnection(socketPath)
+    let settled = false
+    const finish = (busy) => {
+      if (settled) return
+      settled = true
+      connection.destroy()
+      resolve(busy)
+    }
+    connection.setTimeout(300, () => finish(true))
+    connection.once('connect', () => finish(true))
+    connection.once('error', (error) => {
+      finish(!['ECONNREFUSED', 'ENOENT', 'ENOTSOCK'].includes(error.code))
+    })
+  })
+}
+
+// 只清理确定无监听者的套接字文件；非套接字路径、仍在监听的占用一律保留。
+async function removeDeadSocket(socketPath) {
+  if (!socketPath) return 'absent'
+  let info
+  try {
+    info = lstatSync(socketPath)
+  } catch (error) {
+    if (error.code === 'ENOENT') return 'absent'
+    throw error
+  }
+  if (!info.isSocket()) return 'unmanaged'
+  if (await socketInUse(socketPath)) return 'busy'
+  try { unlinkSync(socketPath) } catch (error) { if (error.code !== 'ENOENT') throw error }
+  console.log(`[miyin] 已清理失效套接字 ${socketPath}`)
+  return 'removed'
+}
+
+function unlinkStateIfRaw(raw) {
+  if (!STATE_FILE || !existsSync(STATE_FILE) || readFileSync(STATE_FILE, 'utf8') !== raw) return false
+  unlinkSync(STATE_FILE)
+  return true
+}
+
+function portInUse(host, port) {
+  return new Promise((resolve) => {
+    const connection = createConnection({ host, port })
+    let settled = false
+    const finish = (busy) => {
+      if (settled) return
+      settled = true
+      connection.destroy()
+      resolve(busy)
+    }
+    connection.setTimeout(500, () => finish(false))
+    connection.once('connect', () => finish(true))
+    connection.once('error', () => finish(false))
+  })
+}
+
+function processInstanceId(pid) {
+  try {
+    const environment = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')
+    const entry = environment.find((item) => item.startsWith('MIYIN_INSTANCE_ID='))
+    const value = entry ? entry.slice('MIYIN_INSTANCE_ID='.length) : ''
+    return /^[a-f0-9]{32}$/.test(value) ? value : ''
+  } catch (error) {
+    if (['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) return ''
+    throw error
+  }
+}
+
+// 仅识别「同一安装目录 + 同 uid + 带本应用实例标记」的 Nitro 入口进程。
+function orphanNitroInstance(pid) {
+  try {
+    if (lstatSync(`/proc/${pid}`).uid !== process.getuid()) return ''
+    if (processEntry(pid) !== NITRO_ENTRY) return ''
+    const cwd = readlinkSync(`/proc/${pid}/cwd`)
+    if (cwd !== __dirname && cwd !== `${__dirname} (deleted)`) return ''
+    return processInstanceId(pid)
+  } catch (error) {
+    if (['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) return ''
+    throw error
+  }
+}
+
+// 没有状态文件（例如用户按旧建议手工删过 app.pid）时仍可能残留上次的 Nitro 占着端口。
+// 只有端口确实被占用、且占用进程能证明是本安装目录的 Nitro 整组实例时才回收，
+// 其它占用者一律不碰，让原有启动失败路径继续生效。
+async function reclaimOrphanNitro() {
+  if (process.platform !== 'linux') return
+  if (STATE_FILE && existsSync(STATE_FILE)) return
+  if (!await portInUse(HOST, PORT)) return
+  const groups = []
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue
+    const pid = Number(name)
+    if (pid === process.pid) continue
+    const instanceId = orphanNitroInstance(pid)
+    if (!instanceId) continue
+    const members = groupMembers(pid)
+    if (!members.length || members.some((member) => member.session !== pid || processInstanceId(member.pid) !== instanceId)) continue
+    groups.push(pid)
+  }
+  if (!groups.length) return
+  for (const pgid of groups) signalGroup(pgid, 'SIGTERM')
+  const gone = () => groups.every((pgid) => !groupRunning(pgid))
+  if (!await waitUntil(gone, GRACE_MS)) {
+    for (const pgid of groups) if (groupRunning(pgid)) signalGroup(pgid, 'SIGKILL')
+    if (!await waitUntil(gone, REAP_MS)) throw new Error('残留 Nitro 占用端口且未能回收')
+  }
+  console.log(`[miyin] 已回收无状态记录的残留实例: ${groups.join(',')}`)
+}
+
+// 重启会重建挂载点设备号，不能沿用 dev/ino 核验；且残留套接字已无监听者，可直接清理。
+// 若同路径仍有监听者或并非套接字，保留占用并返回 false，让本次停止/启动失败而不误删。
+async function cleanupStaleState(state) {
+  const latest = readState()
+  if (!latest || latest.legacyPid || latest.raw !== state.raw || latest.instanceId !== state.instanceId) return false
+  const socket = await removeDeadSocket(state.socketPath)
+  if (socket === 'busy' || socket === 'unmanaged') return false
+  if (!unlinkStateIfRaw(state.raw)) return false
+  console.log('[miyin] 已清理上次启动遗留的生命周期状态')
+  return true
+}
+
 async function control(action) {
   const state = readState()
   if (!state) return action === '--stop' ? 0 : 1
+  if (state.legacyPid) {
+    if (action === '--status') return running(state.legacyPid) && legacyMiyinProcess(state.legacyPid) ? 0 : 1
+    if (running(state.legacyPid)) {
+      if (!legacyMiyinProcess(state.legacyPid)) throw new Error('旧版遗留 PID 文件身份无效，拒绝停止未知进程')
+      await stopLegacyProcess(state.legacyPid)
+    }
+    const socket = await removeDeadSocket(SOCKET_PATH)
+    if (socket === 'busy' || socket === 'unmanaged') return 1
+    unlinkStateIfRaw(state.raw)
+    console.log('[miyin] 已清理旧版遗留的 PID 状态')
+    return 0
+  }
+  if (state.bootId !== bootId()) {
+    if (!staleStateFromPreviousBoot(state)) throw new Error('生命周期状态身份无效，拒绝停止未知进程')
+    if (action === '--status') return 1
+    return await cleanupStaleState(state) ? 0 : 1
+  }
   const initial = verifyState(state)
   if (action === '--status') return initial.supervisorAlive && initial.members.length && state.ready === '1' ? 0 : 1
   if (initial.supervisorAlive) process.kill(Number(state.supervisorPid), 'SIGTERM')
@@ -217,9 +409,12 @@ function startProxy(socketPath, port, signal) {
     const headers = { ...req.headers, host: `${HOST}:${port}` }
     // 网关可能发送带 /app/miyin 前缀的路径，也可能由反代剥离；Nitro 配置了 baseURL=/app/miyin/
     let targetPath = req.url || '/'
-    if (!targetPath.startsWith('/app/miyin') && !targetPath.startsWith('/app/miyin/')) {
-      targetPath = `/app/miyin${targetPath.startsWith('/') ? '' : '/'}${targetPath}`
-    }
+    const gatewayPrefix = '/app/miyin'
+    const hasPrefix = targetPath === gatewayPrefix || targetPath.startsWith(`${gatewayPrefix}/`)
+      || targetPath.startsWith(`${gatewayPrefix}?`)
+    if (targetPath === gatewayPrefix) targetPath = `${gatewayPrefix}/`
+    else if (targetPath.startsWith(`${gatewayPrefix}?`)) targetPath = `${gatewayPrefix}/${targetPath.slice(gatewayPrefix.length)}`
+    else if (!hasPrefix) targetPath = `${gatewayPrefix}${targetPath.startsWith('/') ? '' : '/'}${targetPath}`
     const upstream = httpRequest(
       {
         host: HOST,
@@ -252,8 +447,8 @@ function startProxy(socketPath, port, signal) {
   return proxy
 }
 
-// 0.5.5 的升级脚本曾用 --stop 误启动旧入口。这些实例没有 app.pid，
-// 只识别同一用户、同一安装路径和已被升级替换的工作目录对应的完整父子链。
+// 0.5.5 的升级脚本曾用 --stop 误启动旧入口（后续版本若有同类误用同样适用）。
+// 这些实例没有 app.pid，只识别同一用户、同一安装路径和已被升级替换的工作目录对应的完整父子链。
 function legacyUpgradeProcess(pid) {
   try {
     const proc = `/proc/${pid}`
@@ -263,7 +458,7 @@ function legacyUpgradeProcess(pid) {
     if (readlinkSync(`${proc}/exe`) !== process.execPath) return
     const parent = readFileSync(`/proc/${info.ppid}/cmdline`, 'utf8').split('\0')
     if (parent.length !== 4 || !['bash', '/bin/bash'].includes(parent[0])
-      || !parent[1].endsWith('/appcenter-downloads/miyin-0.5.5-tpk/cmd/main') || parent[2] !== 'stop') return
+      || !/\/appcenter-downloads\/miyin-[^/]+-tpk\/cmd\/main$/.test(parent[1]) || parent[2] !== 'stop') return
     const children = readFileSync(`${proc}/task/${pid}/children`, 'utf8').trim()
     if (!/^\d+$/.test(children)) return
     const child = Number(children)
@@ -297,6 +492,11 @@ async function retireLegacyUpgrades() {
 
 async function supervise() {
   if (!existsSync(SERVER_ENTRY)) throw new Error(`缺少 ${SERVER_ENTRY}，请先构建应用`)
+  if (SOCKET_PATH) {
+    const socket = await removeDeadSocket(SOCKET_PATH)
+    if (socket === 'busy') throw new Error(`套接字已被其它进程占用: ${SOCKET_PATH}`)
+  }
+  await reclaimOrphanNitro()
   await retireLegacyUpgrades()
   const instanceId = randomBytes(16).toString('hex')
   const abort = new AbortController()

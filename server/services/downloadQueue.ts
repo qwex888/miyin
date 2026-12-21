@@ -13,8 +13,10 @@ import { Readable } from 'node:stream'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { buildDedupKey, buildSearchText, tokenizeQuery } from '#shared/trackKey'
+import { classifyDownloadFailure } from '#shared/downloadFailure'
 import PQueue from 'p-queue'
 import { getDb, checkpointAndShrinkDb } from '../utils/db'
+import { perfLog } from '../utils/perfLog'
 import { getDownloadDir } from '../utils/paths'
 import {
   assertDownloadDirWritable,
@@ -75,6 +77,7 @@ export type DownloadTaskRow = {
   file_path: string | null
   lyric_path: string | null
   error: string | null
+  error_code: string | null
   attempts: number
   external_id: string | null
   match_method: string | null
@@ -686,7 +689,7 @@ function updateRowForReplace(
     .prepare(
       `UPDATE download_tasks SET
          title = ?, artist = ?, album = ?, platform = ?, source_id = ?, quality = ?,
-         status = 'queued', progress = 0, error = NULL, attempts = 0,
+         status = 'queued', progress = 0, error = NULL, error_code = NULL, attempts = 0,
          external_id = ?, match_method = ?, music_info_json = ?,
          dedup_key = ?, search_text = ?,
          file_path = NULL, lyric_path = NULL, file_size = NULL,
@@ -999,7 +1002,7 @@ export function cancelTask(id: string) {
     removeTaskFiles(task)
     getDb()
       .prepare(
-        `UPDATE download_tasks SET status='cancelled', updated_at=?, error=?, file_path=NULL, lyric_path=NULL, file_size=NULL WHERE id=?`,
+        `UPDATE download_tasks SET status='cancelled', updated_at=?, error=?, error_code='cancelled', file_path=NULL, lyric_path=NULL, file_size=NULL WHERE id=?`,
       )
       .run(nowIso(), '用户取消（已完成文件已删除）', id)
     emitTask(id)
@@ -1012,7 +1015,7 @@ export function cancelTask(id: string) {
     const restored = restoreReplacePaths(task)
     getDb()
       .prepare(
-        `UPDATE download_tasks SET status='cancelled', updated_at=?, error=?, file_path=?, lyric_path=?, file_size=NULL WHERE id=?`,
+        `UPDATE download_tasks SET status='cancelled', updated_at=?, error=?, error_code='cancelled', file_path=?, lyric_path=?, file_size=NULL WHERE id=?`,
       )
       .run(nowIso(), '用户取消', restored?.file_path ?? null, restored?.lyric_path ?? null, id)
   }
@@ -1181,7 +1184,7 @@ export function retryTask(id: string, opts?: { resetAttempts?: boolean; quality?
 
   getDb()
     .prepare(
-      `UPDATE download_tasks SET status='queued', progress=0, error=NULL, file_path=NULL, lyric_path=NULL, file_size=NULL,
+      `UPDATE download_tasks SET status='queued', progress=0, error=NULL, error_code=NULL, file_path=NULL, lyric_path=NULL, file_size=NULL,
        attempts=?, quality=COALESCE(?, quality), updated_at=? WHERE id=?`,
     )
     .run(opts?.resetAttempts ? 0 : task.attempts, quality || null, nowIso(), id)
@@ -1209,7 +1212,7 @@ export function switchQualityAndRetry(id: string, quality: string) {
 
   getDb()
     .prepare(
-      `UPDATE download_tasks SET status='queued', progress=0, error=NULL, file_path=NULL, lyric_path=NULL, file_size=NULL,
+      `UPDATE download_tasks SET status='queued', progress=0, error=NULL, error_code=NULL, file_path=NULL, lyric_path=NULL, file_size=NULL,
        quality=?, attempts=0, updated_at=? WHERE id=?`,
     )
     .run(quality, nowIso(), id)
@@ -1322,7 +1325,7 @@ export function switchSourceAndRetry(id: string, opts?: { sourceId?: string }) {
 
   getDb()
     .prepare(
-      `UPDATE download_tasks SET status='queued', progress=0, error=NULL, file_path=NULL, lyric_path=NULL, file_size=NULL,
+      `UPDATE download_tasks SET status='queued', progress=0, error=NULL, error_code=NULL, file_path=NULL, lyric_path=NULL, file_size=NULL,
        source_id=?, attempts=0, music_info_json=?, updated_at=? WHERE id=?`,
     )
     .run(
@@ -1531,14 +1534,20 @@ async function processTask(task: DownloadTaskRow) {
   /** 是否已提交落盘（rename 之后）。提交前失败绝不触碰既有文件 */
   let committed = false
   const settings = getSettings()
+  /** B5 打点：本次尝试开始时刻与排队等待时长（仅日志，不影响行为） */
+  let attemptStartedAt = 0
+  let queueWaitMs = 0
   try {
     const current = getTask(task.id)
     if (!current || current.status === 'cancelled' || abortController.signal.aborted) {
       return
     }
     // CAS：仅 queued → running。若已被取消（CAS 失败）则直接退出，不复活任务
-    const started = applyStatusTransition(task.id, { status: 'running', progress: 0.01, error: null }, ['queued'])
+    const started = applyStatusTransition(task.id, { status: 'running', progress: 0.01, error: null, error_code: null }, ['queued'])
     if (!started) return
+    attemptStartedAt = Date.now()
+    const queuedAt = Date.parse(task.updated_at || task.created_at)
+    queueWaitMs = Number.isFinite(queuedAt) ? Math.max(0, attemptStartedAt - queuedAt) : 0
     ensureDownloadDirWritable(settings.downloadDir)
     const musicInfo = JSON.parse(task.music_info_json || '{}') as Record<string, unknown>
     const expectedDuration = expectedDurationFromMusicInfo(musicInfo)
@@ -2032,10 +2041,18 @@ async function processTask(task: DownloadTaskRow) {
         quality,
         file_size: fileSize,
         error: null,
+        error_code: null,
       },
       ['running'],
     )
     if (completed) {
+      perfLog('task', {
+        platform: task.platform,
+        quality: quality ?? task.quality,
+        status: 'completed',
+        waitMs: queueWaitMs,
+        runMs: attemptStartedAt ? Date.now() - attemptStartedAt : undefined,
+      })
       // 替换任务：旧文件留到新文件完全落地后才删（R-d）
       cleanupReplacedFiles(task)
     } else {
@@ -2066,6 +2083,7 @@ async function processTask(task: DownloadTaskRow) {
         {
           status: 'cancelled',
           error: '用户取消',
+          error_code: 'cancelled',
           file_path: restored?.file_path ?? null,
           lyric_path: restored?.lyric_path ?? null,
           file_size: null,
@@ -2153,12 +2171,14 @@ async function processTask(task: DownloadTaskRow) {
       )
       setTimeout(() => kickWorker(), 500)
     } else {
+      const errorCode = classifyDownloadFailure(msg, typeof e?.code === 'string' ? e.code : null)
       applyStatusTransition(
         task.id,
         {
           status: 'failed',
           attempts,
           error: msg,
+          error_code: errorCode,
           progress: 0,
           file_path: restored?.file_path ?? null,
           lyric_path: restored?.lyric_path ?? null,
@@ -2166,6 +2186,14 @@ async function processTask(task: DownloadTaskRow) {
         },
         ['running'],
       )
+      perfLog('task', {
+        platform: task.platform,
+        quality: qualityPref,
+        status: 'failed',
+        errorCode,
+        waitMs: queueWaitMs,
+        runMs: attemptStartedAt ? Date.now() - attemptStartedAt : undefined,
+      })
     }
   } finally {
     inFlightQueueTaskIds.delete(task.id)

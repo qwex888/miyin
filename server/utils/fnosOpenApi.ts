@@ -84,12 +84,31 @@ export function callFnOsOpenApi<T = unknown>(req: string, data: Record<string, u
   })
 }
 
+// 官方错误码：https://developer.fnnas.com/api/error-codes/
+export function fnOsOpenApiFailureMessage(res: Pick<FnOsOpenApiResult<unknown>, 'code' | 'msg'>): string {
+  const msg = String(res.msg || '').trim()
+  switch (res.code) {
+    case 200004:
+      return '飞牛授权凭据无效或已过期，请从应用中心重启应用后重试'
+    case 200003:
+      return '应用缺少飞牛共享目录授权权限（trim.file.sharedAccess），请确认应用包完整并重启应用'
+    case 200005:
+      return '当前飞牛系统不支持查询共享授权目录，请升级系统到 1.2.0401 及以上'
+    case 200001:
+      return `飞牛开放 API 请求参数不合法${msg ? `：${msg}` : ''}`
+    case 200006:
+      return `飞牛开放 API 内部错误${msg ? `：${msg}` : ''}`
+    default:
+      return msg || `查询共享授权目录失败 (code=${res.code})`
+  }
+}
+
 export async function getSharedAccessibleFolders(): Promise<string[]> {
   const res = await callFnOsOpenApi<{ paths?: string[] }>('trim.file.getSharedAccessibleFolders', {})
   if (res.code !== 0) {
     throw createError({
       statusCode: 502,
-      statusMessage: res.msg || `查询共享授权目录失败 (code=${res.code})`,
+      statusMessage: fnOsOpenApiFailureMessage(res),
     })
   }
   return Array.isArray(res.data?.paths) ? res.data.paths.filter((p) => typeof p === 'string' && p) : []

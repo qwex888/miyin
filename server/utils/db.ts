@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS download_tasks (
   file_path TEXT,
   lyric_path TEXT,
   error TEXT,
+  error_code TEXT,
   attempts INTEGER NOT NULL DEFAULT 0,
   external_id TEXT,
   match_method TEXT,
@@ -114,6 +115,10 @@ function migrateSchema(db: Database.Database) {
   // 下载后校验结果（实测时长/码率/位深），供队列与 MCP 状态展示
   if (!taskNames.has('verify_json')) {
     db.exec(`ALTER TABLE download_tasks ADD COLUMN verify_json TEXT`)
+  }
+  // 失败原因分类（shared/downloadFailure.ts 枚举），老库平滑升级，历史数据为 NULL
+  if (!taskNames.has('error_code')) {
+    db.exec(`ALTER TABLE download_tasks ADD COLUMN error_code TEXT`)
   }
 
   db.exec(`

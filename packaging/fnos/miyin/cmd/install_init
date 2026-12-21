@@ -2,10 +2,16 @@
 ### 安装前调用（fnpack create 必需脚本）
 ### 检查运行时依赖是否可用。
 
-NODE_BIN=/var/apps/nodejs_v22/target/bin/node
+NODE_BIN=""
+for cand in /var/apps/nodejs_v22/target/bin/node "$(command -v node 2>/dev/null || true)" /usr/local/bin/node /usr/bin/node; do
+  if [ -n "$cand" ] && [ -x "$cand" ]; then
+    NODE_BIN="$cand"
+    break
+  fi
+done
 
-if [ ! -x "$NODE_BIN" ]; then
-  echo "未找到 nodejs_v22 运行时（$NODE_BIN）。请先在应用中心安装「Node.js v22」依赖后再安装觅音。" \
+if [ -z "$NODE_BIN" ]; then
+  echo "未找到可用的 Node.js 运行时（需要 v22）。请先在应用中心安装「Node.js v22」依赖后再安装觅音。" \
     >"${TRIM_TEMP_LOGFILE:-/dev/stderr}"
   exit 1
 fi

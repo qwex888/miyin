@@ -48,9 +48,14 @@ docker compose up -d
 本地打包：
 
 ```bash
-# 需安装 fnpack：https://static2.fnnas.com/fnpack/
+# 需安装 fnpack（官方当前 1.3.4；签名需要 >= 1.3.3）：https://static2.fnnas.com/fnpack/
 pnpm build:fpk
+# 使用本机飞牛开发者证书签名（先 fnpack cert import -key developer.key -crt developer.crt）
+# 产物 dist/miyin-v<version>.fpk 含 META-INF 签名，可直接上传飞牛开发者后台
+pnpm build:fpk:signed
 ```
+
+发版 `pnpm release` 会依次：升版本并更新 CHANGELOG / manifest → 运行 `pnpm test` → 用本机飞牛开发者证书构建签名包到 `dist/miyin-v<version>.fpk` → 提交、打 tag 并推送；推送 tag 后由 GitHub Actions 发布 Docker / FPK / Release（CI 无证书，FPK 以 `--nosign` 生成，用于应用中心手动安装/本地调试）。构建失败会中止，不提交、不生成 tag、不触发 CI；加 `SKIP_SIGNED_FPK=1` 可跳过本地签名包（此时检测阶段改跑 `pnpm build`）。
 
 ## 常用命令
 
@@ -59,7 +64,7 @@ pnpm test      # 单元测试
 pnpm build     # 生产构建
 pnpm preview   # 预览构建产物
 pnpm build:fpk # 飞牛 Native FPK（需 fnpack）
-pnpm release   # 一键打 tag，触发 Docker / FPK / GitHub Release
+pnpm release   # 一键发版：先本地构建签名 FPK，再打 tag 触发 Docker / FPK / GitHub Release
 docker compose up -d
 ```
 

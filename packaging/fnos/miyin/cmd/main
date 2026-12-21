@@ -31,7 +31,8 @@ fi
 AUTH_TOKEN="${AUTH_TOKEN-}"
 SESSION_SECRET="${SESSION_SECRET:-}"
 
-mkdir -p "$DATA_DIR" "$DOWNLOAD_DIR" "$TRIM_PKGVAR"
+# 仅日志目录需要全局存在；数据/下载目录只在 start 时创建，避免 stop/status 在未挂载卷上建出目录
+mkdir -p "$TRIM_PKGVAR"
 
 log_msg() {
   echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
@@ -52,30 +53,56 @@ start_app() {
     return 0
   fi
 
+  if ! command -v node >/dev/null 2>&1; then
+    log_msg "未找到 node 运行时，无法启动（请确认已安装 Node.js v22 依赖）"
+    echo "未找到 node 运行时，请先在应用中心安装 Node.js v22 依赖" >"${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    return 1
+  fi
+
   # supervisor 提前退出时，先回收能够核验归属的上一实例；未知状态拒绝覆盖。
   if [ -f "$PID_FILE" ] && ! control_app --stop; then
-    log_msg "上一实例归属无法核验，拒绝启动"
+    log_msg "上一实例归属无法核验或停止失败，拒绝启动（原因见上方日志）"
+    echo "启动失败：无法停止上一实例（进程归属无法核验或进程未退出），请查看应用日志或重启设备后重试" \
+      >"${TRIM_TEMP_LOGFILE:-/dev/stderr}"
     return 1
   fi
 
   if [ -z "$SESSION_SECRET" ]; then
+    log_msg "缺少 SESSION_SECRET，无法启动，请重新运行安装/配置向导"
     echo "缺少 SESSION_SECRET，请重新运行安装/配置向导" >"${TRIM_TEMP_LOGFILE:-/dev/stderr}"
     return 1
   fi
 
+  if [ ! -d "$DATA_DIR" ]; then
+    mkdir -p "$DATA_DIR" 2>/dev/null || {
+      log_msg "无法创建数据目录: $DATA_DIR"
+      echo "无法创建数据目录: $DATA_DIR，请检查共享目录权限或重新运行配置向导" \
+        >"${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+      return 1
+    }
+  fi
   if [ ! -d "$DOWNLOAD_DIR" ]; then
     mkdir -p "$DOWNLOAD_DIR" 2>/dev/null || {
+      log_msg "无法创建下载目录: $DOWNLOAD_DIR"
       echo "无法创建下载目录: $DOWNLOAD_DIR" >"${TRIM_TEMP_LOGFILE:-/dev/stderr}"
       return 1
     }
   fi
   if [ ! -w "$DOWNLOAD_DIR" ]; then
+    log_msg "下载目录不可写: $DOWNLOAD_DIR"
     echo "下载目录不可写: $DOWNLOAD_DIR" >"${TRIM_TEMP_LOGFILE:-/dev/stderr}"
     return 1
   fi
 
   log_msg "Starting Miyin..."
-  cd "$APP_DIR" || exit 1
+  if [ -z "${TRIM_API_TOKEN:-}" ]; then
+    log_msg "警告: 未获取到 TRIM_API_TOKEN，目录授权查询不可用（请从应用中心重启应用；不影响搜索下载）"
+  fi
+  cd "$APP_DIR" || {
+    log_msg "应用目录不存在，无法启动: $APP_DIR"
+    echo "启动失败：应用目录不存在（$APP_DIR），请重新安装应用" >"${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    return 1
+  }
 
   AUTH_TOKEN="$AUTH_TOKEN" \
   NUXT_AUTH_TOKEN="$AUTH_TOKEN" \
@@ -105,19 +132,29 @@ start_app() {
     if status_app; then
       return 0
     fi
-    kill -0 "$pid" 2>/dev/null || return 1
+    kill -0 "$pid" 2>/dev/null || {
+      log_msg "服务进程提前退出，启动失败（详见日志: $LOG_FILE）"
+      echo "启动失败：应用服务提前退出，请查看应用日志或稍后重试" >"${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+      return 1
+    }
     sleep 0.1
     count=$((count + 1))
   done
   log_msg "等待服务就绪超时，正在回收本实例"
   control_app --stop
+  echo "启动失败：等待服务就绪超时，请查看应用日志或稍后重试" >"${TRIM_TEMP_LOGFILE:-/dev/stderr}"
   return 1
 }
 
 stop_app() {
   log_msg "正在停止 Miyin..."
   # 五秒宽限、两秒回收及外层核验均在入口中完成，总预算小于十五秒。
-  control_app --stop
+  if ! control_app --stop; then
+    log_msg "停止失败：进程归属无法核验或进程未退出（详见日志: $LOG_FILE）"
+    echo "停止失败：应用进程尚未退出或归属无法核验，请稍后重试或重启设备" \
+      >"${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+    return 1
+  fi
 }
 
 case "$1" in

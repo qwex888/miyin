@@ -339,9 +339,37 @@ function onAlbumFolderTemplate(v: string) {
   persistAlbumFolderSettings()
 }
 
+/** 音源可用性（首页常驻空态）：known=false 时不展示，避免首屏闪烁误报 */
+const sourceAvailability = ref<{ known: boolean; total: number; usable: number }>({
+  known: false,
+  total: 0,
+  usable: 0,
+})
+/** 是否已经拿到过一次搜索返回的平台音源计数（此前 tabs 上的 0 只是占位） */
+const platformMetaLoaded = ref(false)
+
+async function loadSourceAvailability() {
+  try {
+    const res = await $fetch<{ items: Array<{ enabled: number; status: string }> }>('/api/sources')
+    const items = res.items || []
+    sourceAvailability.value = {
+      known: true,
+      total: items.length,
+      usable: items.filter((s) => s.enabled === 1 && s.status === 'ok').length,
+    }
+  } catch {
+    /* 读取失败不阻塞首页，也不展示空态误导 */
+  }
+}
+
+const currentPlatformSourceCount = computed(
+  () => platforms.value.find((p) => p.id === platform.value)?.sourceCount ?? 0,
+)
+
 onMounted(() => {
   loadLyricDefaults()
   void refreshFnOsAuth()
+  void loadSourceAvailability()
   window.addEventListener('keydown', onDetailKeydown)
 })
 
@@ -352,6 +380,7 @@ onUnmounted(() => {
 useRegisterPageRefresh(async () => {
   await loadLyricDefaults()
   await refreshFnOsAuth()
+  await loadSourceAvailability()
 })
 
 function goFnOsAuthorize() {
@@ -419,6 +448,7 @@ async function doSearch() {
     })
     if (gen !== searchGen) return
     if (res.platforms?.length) platforms.value = res.platforms
+    platformMetaLoaded.value = true
     ensureAlbumPlatform()
     const pageItems = res.items || []
     hasMore.value = res.hasMore ?? searchPageHasMore(pageItems.length)
@@ -1133,6 +1163,21 @@ async function retryFailedEnqueue() {
       </button>
     </div>
 
+    <div v-if="sourceAvailability.known && sourceAvailability.usable === 0" class="card source-empty-state">
+      <strong>{{ sourceAvailability.total === 0 ? '还没有导入任何音源' : '已导入的音源都不可用' }}</strong>
+      <p class="muted">
+        {{
+          sourceAvailability.total === 0
+            ? '搜索到的歌曲需要至少一个可用音源才能试听/下载，请先到「音源管理」导入或启用音源。'
+            : '当前音源未启用或检测未通过，请到「音源管理」启用或重新检测后再试。'
+        }}
+      </p>
+      <button class="btn btn-sm" type="button" @click="navigateTo('/sources')">去音源管理</button>
+    </div>
+    <p v-else-if="platformMetaLoaded && currentPlatformSourceCount === 0" class="muted tip">
+      当前平台没有可用音源，可切换其他平台，或到「音源管理」导入/启用。
+    </p>
+
     <p v-if="searchType === 'album' && !currentPlatformAlbumCapable" class="muted tip">
       当前平台暂不支持专辑搜索，已自动切换可用平台
     </p>
@@ -1340,6 +1385,18 @@ async function retryFailedEnqueue() {
 </template>
 
 <style scoped>
+.source-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+}
+.source-empty-state p {
+  margin: 0;
+  font-size: 13px;
+}
 .page-home {
   display: flex;
   flex-direction: column;

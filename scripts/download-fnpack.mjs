@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 下载官方 fnpack 到 tools/fnpack（供 pnpm build:fpk 使用）
 // 用法：node scripts/download-fnpack.mjs
-// 环境变量：FNPACK_VERSION（默认 1.2.3，与 .github/workflows/release.yml 对齐）、FNPACK_FORCE=1 强制重下
+// 环境变量：FNPACK_VERSION（默认 1.3.4，与 .github/workflows/release.yml 对齐）、FNPACK_FORCE=1 强制重下
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const toolsDir = join(rootDir, 'tools')
-const version = process.env.FNPACK_VERSION || '1.2.3'
+const version = process.env.FNPACK_VERSION || '1.3.4'
 const force = process.env.FNPACK_FORCE === '1'
 
 const platformMap = {
@@ -18,7 +18,8 @@ const platformMap = {
     x64: 'darwin-amd64',
   },
   linux: {
-    arm64: 'linux-arm64',
+    // 官方下载名称为 linux-arm（见 https://developer.fnnas.com/docs/cli/fnpack/）
+    arm64: 'linux-arm',
     x64: 'linux-amd64',
   },
   win32: {

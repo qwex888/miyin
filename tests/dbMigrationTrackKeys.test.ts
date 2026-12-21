@@ -103,6 +103,8 @@ describe('下载任务表：检索键列迁移与回填', () => {
     const names = columnNames()
     expect(names.has('dedup_key')).toBe(true)
     expect(names.has('search_text')).toBe(true)
+    // B4：失败分类列随老库升级补齐
+    expect(names.has('error_code')).toBe(true)
     // 既有迁移能力未被破坏
     expect(names.has('file_size')).toBe(true)
 
@@ -244,6 +246,7 @@ describe('下载任务表：检索键列迁移与回填', () => {
     const names = columnNames()
     expect(names.has('dedup_key')).toBe(true)
     expect(names.has('search_text')).toBe(true)
+    expect(names.has('error_code')).toBe(true)
     expect(backfillTrackKeys()).toBe(0)
     expect(db.prepare(`SELECT count(*) AS c FROM download_tasks`).get()).toEqual({ c: 0 })
   })
