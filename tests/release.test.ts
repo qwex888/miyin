@@ -120,7 +120,10 @@ ${existingVersion}
   }
 }
 
-describe('发版时同步飞牛更新说明', () => {
+// 这些用例每次都真实执行 git init/add/commit/tag/push 与 bash/node/python3 子进程，
+// 在 `pnpm test` 的 forks 并行满载下，单条耗时会远超默认 20s 阈值而假失败。
+// 显式放宽超时，保证「时间都花在等 CPU/子进程」时不会被误判为失败。
+describe('发版时同步飞牛更新说明', { timeout: 120_000 }, () => {
   it('将当前版本的简短说明与版本号一起写入发版提交', () => {
     const result = release('### Added\n\n- 支持按专辑归档下载\n\n### Fixed\n\n- 修复试听切换失败')
 
@@ -183,7 +186,7 @@ describe('发版时同步飞牛更新说明', () => {
   })
 })
 
-describe('发版脚本不重复构建（R9）', () => {
+describe('发版脚本不重复构建（R9）', { timeout: 120_000 }, () => {
   const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
   const releaseScript = read('../scripts/release.sh')
   const lines = releaseScript.split('\n')
