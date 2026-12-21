@@ -11,6 +11,9 @@
 - 追加条目：`pnpm changelog:add <类型> "描述" [--author 用户名] [--pr 编号]`
 
 ## [Unreleased]
+
+## [0.5.8] - 2026-12-21
+
 ### Fixed
 
 - 修复无状态记录时残留旧服务占用端口导致启动失败的问题 (@qwex888)
@@ -393,7 +396,8 @@
 
 - 一期 MVP：鉴权、音源管理、平台搜索、试听、下载队列、歌单导入、Docker 与 FPK 骨架
 
-[Unreleased]: https://github.com/qwex888/miyin/compare/v0.5.7...HEAD
+[Unreleased]: https://github.com/qwex888/miyin/compare/v0.5.8...HEAD
+[0.5.8]: https://github.com/qwex888/miyin/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/qwex888/miyin/compare/v0.5.5...v0.5.7
 [0.5.5]: https://github.com/qwex888/miyin/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/qwex888/miyin/compare/v0.5.3...v0.5.4
