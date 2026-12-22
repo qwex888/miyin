@@ -1,5 +1,5 @@
 appname=miyin
-version=0.5.8
+version=0.5.9
 display_name=觅音
 desc=多源音乐搜索、试听与下载助手（洛雪音源兼容）。支持 wy / tx / kg 歌单导入。
 platform=all
@@ -12,4 +12,4 @@ desktop_uidir=ui
 desktop_applaunchname=miyin.main
 install_dep_apps=nodejs_v22
 ctl_stop=true
-changelog=修复无状态记录时残留旧服务占用端口导致启动失败的问题；修复授权回调未携带 state 时授权结果被静默忽略的问题；修复保留数据重装时空白向导会清空已有访问口令的问题。
+changelog=升级提示：部分 0.5.5~0.5.7 用户在设备重启后无法通过应用中心直接更新，请先在应用中心卸载本应用并选择「保留数据」，再安装新版；修复飞牛应用生命周期状态文件损坏或写入中断时应用无法启动、无法停止升级的问题；修复飞牛应用重启后残留状态遇到未知套接字占用时仍阻断停止与升级的问题。

@@ -12,6 +12,8 @@
 
 ## [Unreleased]
 
+## [0.5.9] - 2026-12-22
+
 ### Changed
 
 - 升级提示：部分 0.5.5~0.5.7 用户在设备重启后无法通过应用中心直接更新，请先在应用中心卸载本应用并选择「保留数据」，再安装新版；配置、音源与下载队列都会保留
@@ -406,7 +408,8 @@
 
 - 一期 MVP：鉴权、音源管理、平台搜索、试听、下载队列、歌单导入、Docker 与 FPK 骨架
 
-[Unreleased]: https://github.com/qwex888/miyin/compare/v0.5.8...HEAD
+[Unreleased]: https://github.com/qwex888/miyin/compare/v0.5.9...HEAD
+[0.5.9]: https://github.com/qwex888/miyin/compare/v0.5.8...v0.5.9
 [0.5.8]: https://github.com/qwex888/miyin/compare/v0.5.7...v0.5.8
 [0.5.7]: https://github.com/qwex888/miyin/compare/v0.5.5...v0.5.7
 [0.5.5]: https://github.com/qwex888/miyin/compare/v0.5.4...v0.5.5
