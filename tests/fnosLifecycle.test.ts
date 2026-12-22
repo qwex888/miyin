@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
 import { join } from 'node:path'
@@ -572,5 +572,98 @@ createServer().listen(Number(process.env.PORT), '127.0.0.1', () => writeFileSync
     expect(alive(nitro)).toBe(false)
     expect(alive(supervisor.pid!)).toBe(false)
     expect(alive(unrelated.pid!)).toBe(true)
+  })
+
+  it.each([
+    ['空文件', '\n'],
+    ['截断写入', '12345\nversion=1\nsupervisorPid=12345\nnitroPid=12346\n'],
+    ['乱码', 'garbage-without-newline'],
+  ])('状态文件损坏（%s）时停止可隔离残留并重新启动', async (_name, raw) => {
+    const f = await fixture()
+    const supervisor = f.launch()
+    const { nitro, descendant } = await f.ready()
+    for (const pid of [descendant, nitro, supervisor.pid!]) {
+      try { process.kill(pid, 'SIGKILL') } catch { /* 已退出 */ }
+    }
+    await until(() => ![supervisor.pid, nitro, descendant].some(alive), '旧实例未退出')
+    const unrelated = f.launch(process.execPath, ['-e', 'setInterval(() => {}, 1000)'])
+    writeFileSync(f.state, raw)
+    expect(await f.shell('status')).toBe(3)
+    expect(await f.shell('stop')).toBe(0)
+    expect(alive(unrelated.pid!)).toBe(true)
+    expect(existsSync(f.state)).toBe(false)
+    const quarantined = readdirSync(join(f.dir, 'var')).filter((name) => name.startsWith('app.pid.corrupt.'))
+    expect(quarantined).toHaveLength(1)
+    expect(readFileSync(join(f.dir, 'var', quarantined[0]), 'utf8')).toBe(raw)
+    expect(await f.shell('start')).toBe(0)
+    expect(await f.shell('status')).toBe(0)
+    expect(await f.shell('stop')).toBe(0)
+  })
+
+  it('状态文件损坏且 socket 路径被未知占用时停止仍成功并保留占用现场', async () => {
+    const f = await fixture()
+    writeFileSync(f.state, 'garbage\n')
+    writeFileSync(f.socket, '未知占用')
+    expect(await f.shell('stop')).toBe(0)
+    expect(existsSync(f.state)).toBe(false)
+    expect(readFileSync(f.socket, 'utf8')).toBe('未知占用')
+    expect(await f.shell('start')).not.toBe(0)
+    expect(readFileSync(f.socket, 'utf8')).toBe('未知占用')
+    expect(readFileSync(join(f.dir, 'var/app.log'), 'utf8')).toContain('启动失败')
+  })
+
+  it('陈旧状态遇未知 socket 文件占用时停止成功清理状态并保留占用现场', async () => {
+    const f = await fixture()
+    const supervisor = f.launch()
+    const { nitro, descendant } = await f.ready()
+    for (const pid of [descendant, nitro, supervisor.pid!]) {
+      try { process.kill(pid, 'SIGKILL') } catch { /* 已退出 */ }
+    }
+    await until(() => ![supervisor.pid, nitro, descendant].some(alive), '旧实例未退出')
+    unlinkSync(f.socket)
+    writeFileSync(f.socket, '未知占用')
+    const old = readFileSync(f.state, 'utf8')
+    writeFileSync(f.state, old.replace(/^bootId=.*$/m, 'bootId=00000000-0000-0000-0000-000000000000'))
+    expect(await f.shell('stop')).toBe(0)
+    expect(existsSync(f.state)).toBe(false)
+    expect(readFileSync(f.socket, 'utf8')).toBe('未知占用')
+    expect(await f.shell('start')).not.toBe(0)
+    expect(readFileSync(f.socket, 'utf8')).toBe('未知占用')
+    expect(readFileSync(join(f.dir, 'var/app.log'), 'utf8')).toContain('启动失败')
+  })
+
+  it('陈旧状态遇仍在监听的 socket 时停止成功清理状态且不抢占监听者', async () => {
+    const f = await fixture()
+    const supervisor = f.launch()
+    const { nitro, descendant } = await f.ready()
+    for (const pid of [descendant, nitro, supervisor.pid!]) {
+      try { process.kill(pid, 'SIGKILL') } catch { /* 已退出 */ }
+    }
+    await until(() => ![supervisor.pid, nitro, descendant].some(alive), '旧实例未退出')
+    unlinkSync(f.socket)
+    const holder = createNetServer()
+    await new Promise<void>((resolve, reject) => {
+      holder.once('error', reject)
+      holder.listen(f.socket, resolve)
+    })
+    try {
+      const old = readFileSync(f.state, 'utf8')
+      writeFileSync(f.state, old.replace(/^bootId=.*$/m, 'bootId=00000000-0000-0000-0000-000000000000'))
+      expect(await f.shell('stop')).toBe(0)
+      expect(existsSync(f.state)).toBe(false)
+      expect(holder.listening).toBe(true)
+      expect(existsSync(f.socket)).toBe(true)
+    } finally {
+      await new Promise<void>((resolve) => holder.close(() => resolve()))
+    }
+  })
+
+  it('0.5.4 失效单行 PID 遇未知 socket 占用时停止仍成功并保留现场', async () => {
+    const f = await fixture()
+    writeFileSync(f.state, '999999\n')
+    writeFileSync(f.socket, '未知占用')
+    expect(await f.shell('stop')).toBe(0)
+    expect(existsSync(f.state)).toBe(false)
+    expect(readFileSync(f.socket, 'utf8')).toBe('未知占用')
   })
 })

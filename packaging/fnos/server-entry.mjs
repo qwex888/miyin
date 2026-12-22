@@ -85,9 +85,17 @@ async function waitUntil(check, timeout) {
   return true
 }
 
+function corruptStateError(raw, message = '生命周期状态文件损坏，按陈旧残留处理') {
+  const error = new Error(message)
+  error.corruptState = true
+  error.raw = raw
+  return error
+}
+
 function readState() {
   if (!STATE_FILE || !existsSync(STATE_FILE)) return null
   const raw = readFileSync(STATE_FILE, 'utf8')
+  if (!raw.trim()) throw corruptStateError(raw)
   const lines = raw.trimEnd().split('\n')
   // 0.5.4 及更早的 main 只写一行 PID；单行合法 PID 标记为旧格式，交由 control 单独核验。
   if (lines.length === 1 && /^[1-9]\d*$/.test(lines[0].trim())) {
@@ -98,11 +106,13 @@ function readState() {
   for (const line of lines.slice(1)) {
     const at = line.indexOf('=')
     const key = line.slice(0, at)
-    if (at < 1 || !STATE_KEYS.includes(key) || key in state) throw new Error('生命周期状态格式无效，拒绝停止未知进程')
+    if (at < 1 || !STATE_KEYS.includes(key) || key in state) throw corruptStateError(raw)
     state[key] = line.slice(at + 1)
   }
-  if (lines.length !== STATE_KEYS.length + 1 || STATE_KEYS.some((key) => !(key in state))
-    || state.version !== '1' || lines[0] !== state.supervisorPid
+  // 行数或字段缺失通常是写入中断/截断产生的残缺文件，按损坏残留处理，不据此向任何进程发信号。
+  if (lines.length !== STATE_KEYS.length + 1 || STATE_KEYS.some((key) => !(key in state))) throw corruptStateError(raw)
+  // 字段值/身份不一致仍按原策略拒绝，防止篡改状态后终止无关进程。
+  if (state.version !== '1' || lines[0] !== state.supervisorPid
     || !['supervisorPid', 'nitroPid', 'nitroPgid'].every((key) => /^[1-9]\d*$/.test(state[key]) && Number.isSafeInteger(Number(state[key])))
     || state.nitroPid !== state.nitroPgid || !/^[a-f0-9]{32}$/.test(state.instanceId)
     || state.entry !== ENTRY || state.nitroEntry !== NITRO_ENTRY
@@ -324,19 +334,45 @@ async function reclaimOrphanNitro() {
 }
 
 // 重启会重建挂载点设备号，不能沿用 dev/ino 核验；且残留套接字已无监听者，可直接清理。
-// 若同路径仍有监听者或并非套接字，保留占用并返回 false，让本次停止/启动失败而不误删。
+// 停止阶段只要确认已无本应用进程就必须清理状态元数据并成功退出，否则会阻断应用中心升级；
+// 套接字路径上的未知占用（仍有监听者或并非套接字）保留现场，由下一次启动明确报错。
 async function cleanupStaleState(state) {
   const latest = readState()
   if (!latest || latest.legacyPid || latest.raw !== state.raw || latest.instanceId !== state.instanceId) return false
   const socket = await removeDeadSocket(state.socketPath)
-  if (socket === 'busy' || socket === 'unmanaged') return false
   if (!unlinkStateIfRaw(state.raw)) return false
   console.log('[miyin] 已清理上次启动遗留的生命周期状态')
+  if (socket === 'busy' || socket === 'unmanaged') console.log(`[miyin] 套接字路径被未知占用，保留现场: ${state.socketPath}`)
   return true
 }
 
+// 损坏的状态文件无法证明任何进程归属：只隔离元数据，既不向进程发信号，也不删除未知文件。
+function quarantineCorruptState(raw) {
+  if (!STATE_FILE || !existsSync(STATE_FILE)) return true
+  if (readFileSync(STATE_FILE, 'utf8') !== raw) return false
+  const target = `${STATE_FILE}.corrupt.${Date.now()}`
+  try {
+    renameSync(STATE_FILE, target)
+    console.log(`[miyin] 生命周期状态文件损坏，已隔离到 ${target}`)
+    return true
+  } catch (error) {
+    console.error(`[miyin] 隔离损坏状态失败: ${error.message}`)
+    return false
+  }
+}
+
 async function control(action) {
-  const state = readState()
+  let state
+  try {
+    state = readState()
+  } catch (error) {
+    if (!error.corruptState) throw error
+    if (action === '--status') return 1
+    const socket = await removeDeadSocket(SOCKET_PATH)
+    const quarantined = quarantineCorruptState(error.raw)
+    if (socket === 'busy' || socket === 'unmanaged') console.log(`[miyin] 套接字路径被未知占用，保留现场: ${SOCKET_PATH}`)
+    return quarantined ? 0 : 1
+  }
   if (!state) return action === '--stop' ? 0 : 1
   if (state.legacyPid) {
     if (action === '--status') return running(state.legacyPid) && legacyMiyinProcess(state.legacyPid) ? 0 : 1
@@ -345,9 +381,9 @@ async function control(action) {
       await stopLegacyProcess(state.legacyPid)
     }
     const socket = await removeDeadSocket(SOCKET_PATH)
-    if (socket === 'busy' || socket === 'unmanaged') return 1
     unlinkStateIfRaw(state.raw)
     console.log('[miyin] 已清理旧版遗留的 PID 状态')
+    if (socket === 'busy' || socket === 'unmanaged') console.log(`[miyin] 套接字路径被未知占用，保留现场: ${SOCKET_PATH}`)
     return 0
   }
   if (state.bootId !== bootId()) {
